@@ -9,11 +9,14 @@
  * detection is also persisted (fire-and-forget) to Supabase's
  * `attendance_records` table when SUPABASE_URL + SUPABASE_SECRET_KEY are set.
  *
- * Runs on: http://localhost:3001
+ * Test branch runs on: http://localhost:3002
  */
 
 // Load .env if present (optional — env vars from the shell still work too)
 try { require('dotenv').config(); } catch (_) { /* dotenv not installed — ignore */ }
+
+// This branch must never silently fall back to the original project's .env.
+require('./manualStudentEntryGuard').assertManualStudentEntryEnvironment(process.env);
 
 const express = require('express');
 const cors = require('cors');
@@ -26,7 +29,7 @@ const crypto = require('crypto');
 const { probeMjpegStream } = require('./streamReadiness');
 
 const app = express();
-const PORT = 3001;
+const PORT = Number(process.env.PORT);
 
 // Middleware
 app.use(cors());
@@ -880,6 +883,18 @@ const VALID_ROLES = ['admin', 'teacher', 'parent'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // ── API ROUTES ───────────────────────────────────────────────────────────────
+
+// Keep this environment manual-only. In particular, do not read, rewrite or
+// remove the original machine's shared face-enrollment file on this branch.
+app.use('/api/ai', requireStaff, (req, res, next) => {
+  if (req.method === 'GET' && req.path === '/process') {
+    return res.json({ running: false, streamReady: false, pid: null, manualEntryTest: true, autorestart_enabled: false });
+  }
+  if (req.method === 'GET' && req.path === '/enrolled') return res.json({ enrolled: [] });
+  if (req.method !== 'GET') return res.status(409).json({ error: 'AI controls are disabled in the isolated manual-student-entry test.' });
+  next();
+});
+app.post('/api/attendance', (req, res) => res.status(409).json({ error: 'AI detections are disabled in the manual-entry test. Use Manual Attendance.' }));
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -2608,7 +2623,8 @@ app.delete('/api/ai/enroll/session', requireAdmin, async (req, res) => {
 });
 
 // ── Start Server ─────────────────────────────────────────────────────────────
-reconcileAiPid(); // reclaim any AI child orphaned by a previous server run (#15)
+// No AI PID reconciliation on this test branch: it must not stop another
+// environment's camera process or alter its enrollment/PID files.
 app.listen(PORT, () => {
   console.log('');
   console.log('═══════════════════════════════════════════════════');

@@ -5,6 +5,18 @@
   --workspace-radius: 12px;
 }
 
+.manual-entry-environment {
+  display: inline-block;
+  max-width: 100%;
+  margin-bottom: 14px;
+  padding: 5px 8px;
+  border: 1px solid var(--blue-deep);
+  border-radius: 5px;
+  color: var(--blue-deep);
+  font: 500 10px/1.4 var(--mono);
+  white-space: normal;
+}
+
 .dashboard-layout .btn:not(.student-view-toggle) {
   justify-content: center;
   gap: 8px;

@@ -302,6 +302,7 @@ export default function DashboardLayout() {
         </header>
 
         <main className="dashboard-content">
+          <span className="manual-entry-environment" title="Independent Supabase database; original records are preserved">Manual-entry test</span>
           <YearContext.Provider value={{ selectedYear, setSelectedYear }}>
             <ScopeContext.Provider value={{ scope, setScope }}>
               <Outlet />

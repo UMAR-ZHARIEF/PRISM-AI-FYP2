@@ -19,6 +19,9 @@ build/
 # Environment
 .env
 .env.local
+.env.manual-student-entry*
+.manual-student-entry/
+supabase/.temp/
 
 # Express bridge server secrets (keep .env.example checked in)
 server/.env

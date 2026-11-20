@@ -1,24 +1,25 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import process from 'node:process'
+import guard from '../server/manualStudentEntryGuard.js'
 
 // https://vite.dev/config/
-export default defineConfig({
-  plugins: [react()],
-  server: {
-    proxy: {
-      '/api': {
-        target: 'http://localhost:3001',
-        changeOrigin: true,
-      },
-      // Live MJPEG stream from face_recognition.py (annotated webcam feed).
-      // Python's http.server holds the long-lived multipart response open;
-      // ws:false is fine here since MJPEG is plain HTTP, but we disable any
-      // proxy-level timeout so the stream doesn't drop after a minute.
-      '/stream': {
-        // localhost resolves IPv6-first on some Windows stacks and can hit a squatter on [::1]:5174; the Python MJPEG server is IPv4-only.
-        target: 'http://127.0.0.1:5174',
-        changeOrigin: true,
+export default defineConfig(({ mode }) => {
+  if (mode !== 'manual-student-entry') throw new Error('Use the manual-student-entry mode on this test branch.');
+  const env = loadEnv(mode, process.cwd(), '');
+  if (env.VITE_MANUAL_STUDENT_ENTRY_TEST !== 'true' || !env.VITE_SUPABASE_ANON_KEY) {
+    throw new Error('The isolated test database is not configured. Run the test setup before starting this branch.');
+  }
+  guard.assertProjectIsolation({ sourceRef: env.VITE_SOURCE_PROJECT_REF, testRef: env.VITE_TEST_PROJECT_REF, testUrl: env.VITE_SUPABASE_URL });
+  return {
+    plugins: [react()],
+    server: {
+      proxy: {
+        '/api': {
+          target: 'http://127.0.0.1:3002',
+          changeOrigin: true,
+        },
       },
     },
-  },
+  }
 })
