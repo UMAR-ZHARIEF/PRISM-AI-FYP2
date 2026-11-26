@@ -1,6 +1,6 @@
 # PRISM-AI Terms of Service
 
-**Version 1.1.0 — Effective from 19 November 2026**
+**Version 1.2.0, effective from 24 November 2026**
 
 These Terms govern your use of PRISM-AI, an AI-assisted primary-school attendance system. By signing in, you agree to these Terms and to our [Privacy Policy](/privacy).
 
@@ -24,7 +24,8 @@ You must be at least 18 years old to register or accept these Terms.
 
 PRISM-AI helps the school:
 
-- Record daily attendance, including by automatic face recognition where consent has been given.
+- Record daily attendance, including by automatic face recognition using a classroom camera where consent has been given.
+- Estimate how attentive pupils are during lessons, to help teachers notice pupils who may need support.
 - Generate reports for school administration.
 - Send notifications to parents about their child's attendance.
 - Maintain a roster of pupils, classes, teachers, and subjects.
@@ -69,6 +70,8 @@ How we collect, use, and protect your data is explained in the [Privacy Policy](
 
 If your child's face is to be used for attendance, separate explicit consent is required. See the [Biometric Data Consent Notice](/biometric-consent).
 
+The same consent also covers estimating your child's feelings and attention during lessons. These estimates are made automatically and can be wrong. They are shown only to school staff. They are never used for grades, a behaviour record, or any decision about your child.
+
 ## 6. Changes to the Terms
 
 We may update these Terms when the law changes or when we add new features. We will:
@@ -93,6 +96,7 @@ If you have a complaint about how the school uses your data, you may:
 PRISM-AI is provided "as is" for school use. The school will make reasonable efforts to keep the system available and accurate, but:
 
 - Automated face recognition is not perfect. Manual override is always available.
+- Estimates of attention and feelings are a guide for teachers. They can be wrong.
 - Service interruptions can happen (maintenance, network outages, power failures).
 - We are not liable for ordinary inconvenience caused by interruptions.
 

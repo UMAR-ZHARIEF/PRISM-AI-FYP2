@@ -1,0 +1,131 @@
+/**
+ * PRISM-AI: Feeling-reading consent gate (decision A2, 2026-11-24).
+ *
+ * The server stores a feeling reading (engagement_records) for a child only
+ * when that child's latest consent is a yes given under the CURRENT consent
+ * form version (plan .pi/plans/legal-emotion-disclosure.md, section 7 part 3).
+ * Enrolment and attendance marking stay untouched: a yes under any version
+ * still allows enrolment, and attendance never checks consent here.
+ *
+ * Exported surface:
+ *   init(client)         : server.js injects its service-role Supabase client
+ *                           once, right after building it (same pattern as
+ *                           email-digest.js). No client at import time, no side
+ *                           effects on require.
+ *   getCurrentBiometricVersion(): the consent form version now in force, from
+ *                           the existing DB function current_policy_version
+ *                           (p_kind 'biometric'). Cached for 60s.
+ *   getLatestConsent(studentId): the newest non-revoked biometric_consents
+ *                           row for the student (granted + policy_version).
+ *                           Cached per student for 60s; "no row" is cached too.
+ *   allowsFeelingReadings(consent, currentVersion): the pure rule: true only
+ *                           for an existing yes whose policy_version equals the
+ *                           current version. No DB, no cache.
+ *   resetCaches()        : tests only: drop both caches.
+ *
+ * Result shape: both async lookups return { version } / { consent } on
+ * success and { error } on failure. A database failure is RETURNED to the
+ * caller, never thrown, so the engagement pipeline can fail closed (store
+ * nothing for that tick) with one warning line instead of crashing the
+ * fire-and-forget chain.
+ *
+ * Caching follows the app_settings cache style in server.js: results (and
+ * failures) are held for 60 seconds and the timestamp is bumped even on
+ * failure, so a database outage costs at most one query per student (plus
+ * one version query) per minute instead of one per 10-second tick. A new or
+ * changed consent answer therefore takes effect within about a minute.
+ */
+
+const CONSENT_CACHE_TTL_MS = 60 * 1000;
+
+// Injected once by server.js; env-based re-creation here would duplicate that
+// setup. Null client -> every lookup returns an error (gate stays closed).
+let supabase = null;
+function init(client) {
+  supabase = client;
+}
+
+// Single-value cache for the current biometric consent form version.
+// error carries the last failure so callers can distinguish "database down"
+// from "lookup succeeded" even while the failed answer is being reused.
+let versionCache = { value: null, error: null, fetchedAt: 0 };
+
+// Per-student cache. Value shape: { consent, error, fetchedAt } where consent
+// is { granted, policy_version } or null for "no non-revoked row" (cached on
+// purpose so a never-asked parent costs one query per TTL, not one per tick).
+const consentCache = new Map();
+
+async function getCurrentBiometricVersion() {
+  if (Date.now() - versionCache.fetchedAt < CONSENT_CACHE_TTL_MS) {
+    return versionCache.error ? { error: versionCache.error } : { version: versionCache.value };
+  }
+  if (!supabase) {
+    const error = 'feelingConsent: Supabase client not set (init was never called)';
+    versionCache = { value: null, error, fetchedAt: Date.now() };
+    return { error };
+  }
+  try {
+    const { data, error } = await supabase.rpc('current_policy_version', { p_kind: 'biometric' });
+    if (error) throw error;
+    versionCache = { value: typeof data === 'string' ? data : null, error: null, fetchedAt: Date.now() };
+    return { version: versionCache.value };
+  } catch (e) {
+    const error = `current_policy_version lookup failed: ${e.message}`;
+    versionCache = { value: null, error, fetchedAt: Date.now() };
+    return { error };
+  }
+}
+
+async function getLatestConsent(studentId) {
+  const cached = consentCache.get(studentId);
+  if (cached && Date.now() - cached.fetchedAt < CONSENT_CACHE_TTL_MS) {
+    return cached.error ? { error: cached.error } : { consent: cached.consent };
+  }
+  if (!supabase) {
+    const error = 'feelingConsent: Supabase client not set (init was never called)';
+    consentCache.set(studentId, { consent: null, error, fetchedAt: Date.now() });
+    return { error };
+  }
+  try {
+    // Same "latest non-revoked row wins" query as the two enrolment gates in
+    // server.js, but also selecting policy_version, which the gates
+    // deliberately ignore (enrolment stays valid on any version).
+    const { data, error } = await supabase
+      .from('biometric_consents')
+      .select('granted, policy_version')
+      .eq('student_id', studentId)
+      .is('revoked_at', null)
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (error) throw error;
+    const row = Array.isArray(data) && data.length > 0 ? data[0] : null;
+    const consent = row ? { granted: row.granted === true, policy_version: row.policy_version ?? null } : null;
+    consentCache.set(studentId, { consent, error: null, fetchedAt: Date.now() });
+    return { consent };
+  } catch (e) {
+    const error = `biometric_consents lookup failed for ${studentId}: ${e.message}`;
+    consentCache.set(studentId, { consent: null, error, fetchedAt: Date.now() });
+    return { error };
+  }
+}
+
+// The rule in one pure function: a feeling reading may be stored only when a
+// consent row exists, it is a yes, and that yes was given under the consent
+// form version currently in force. Anything else (no answer yet, a no, a yes
+// on an older form) withholds new readings. The strict string checks also
+// keep a missing version on one side from matching a missing version on the
+// other: an unknown form version never counts as agreement.
+function allowsFeelingReadings(consent, currentVersion) {
+  if (!consent || consent.granted !== true) return false;
+  if (typeof currentVersion !== 'string' || currentVersion.length === 0) return false;
+  if (typeof consent.policy_version !== 'string' || consent.policy_version.length === 0) return false;
+  return consent.policy_version === currentVersion;
+}
+
+// Tests only: drop both caches so a test always starts from the database.
+function resetCaches() {
+  versionCache = { value: null, error: null, fetchedAt: 0 };
+  consentCache.clear();
+}
+
+module.exports = { init, getCurrentBiometricVersion, getLatestConsent, allowsFeelingReadings, resetCaches };

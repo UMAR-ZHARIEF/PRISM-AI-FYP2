@@ -58,6 +58,14 @@ export default function ParentConsent() {
     };
   }, [studentId]);
 
+  // Decision A2: the stored answer was made under an older consent form
+  // version, so the parent must read the updated notice and confirm again.
+  // Legacy rows with no stored version count as older too.
+  const answerOnOlderVersion = Boolean(
+    currentConsent
+    && currentConsent.policy_version !== POLICY_VERSIONS.biometric,
+  );
+
   const handleLangSwitch = () => {
     const next = new URLSearchParams(params);
     if (lang === 'en') next.set('lang', 'bm');
@@ -210,6 +218,14 @@ export default function ParentConsent() {
             {lang === 'en'
               ? `Your current decision: ${currentConsent.granted ? 'Yes, consented' : 'No, manual attendance'}. You can change it below.`
               : `Keputusan semasa anda: ${currentConsent.granted ? 'Ya, bersetuju' : 'Tidak, kehadiran manual'}. Anda boleh menukarnya di bawah.`}
+          </p>
+        )}
+
+        {answerOnOlderVersion && (
+          <p className="pc-current-note">
+            {lang === 'en'
+              ? 'Your current answer was given on an earlier version of this notice. Please read it again and confirm your choice.'
+              : 'Jawapan semasa anda diberikan di bawah versi notis yang lebih awal. Sila baca semula dan sahkan pilihan anda.'}
           </p>
         )}
 

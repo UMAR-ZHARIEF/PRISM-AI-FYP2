@@ -1,8 +1,8 @@
 # Biometric Data Consent Notice
 
-**Version 1.0.0 — Effective from 19 May 2026**
+**Version 1.1.0, effective from 24 November 2026**
 
-This notice asks you, as the parent or legal guardian, whether you consent to PRISM-AI processing your child's face data for automated attendance.
+This notice asks you, as the parent or legal guardian, whether you consent to PRISM-AI processing your child's face data for two purposes: automated attendance, and estimating your child's engagement (attention and feelings) during lessons.
 
 You can say **Yes** or **No**. Either choice is fine. **Refusing does not affect your child's right to attend school** — we will use a manual attendance method instead (the teacher calls each child's name).
 
@@ -22,6 +22,10 @@ These numbers are then compared to the embeddings of all enrolled pupils to iden
 
 **We do not keep the original photograph.** Only the list of numbers.
 
+**During lessons, a camera in the classroom also estimates the feeling on your child's face.** While the camera is running, it looks at your child's face about every 10 seconds and notes one word for the feeling it sees (for example: Happy, Neutral, or Sad). For each look, we store a short record: which child it was, the feeling word, whether your child seemed attentive, a confidence number from the model, the time, and the name of the classroom. We never store a picture.
+
+These feeling words are estimates. They can be wrong.
+
 ## 3. What we will do with it
 
 If you consent, we will:
@@ -30,6 +34,7 @@ If you consent, we will:
 2. Generate the embedding from that capture.
 3. Store the embedding in a server-side data file on the school's AI machine.
 4. Use it to mark your child present when they walk past the school's attendance camera.
+5. During lessons, estimate how engaged your child is, and keep a daily summary of it. Your child's teachers and the school administrator can see these estimates.
 
 We will **not**:
 
@@ -37,6 +42,7 @@ We will **not**:
 - Share it with third parties (other than the cloud processor Supabase, who holds the database under contract).
 - Use it to identify your child in any photo outside of attendance taking.
 - Train AI models for commercial use.
+- Use the feeling estimates for grades, for a behaviour record, or for any decision about your child.
 
 ## 4. How long we keep it
 
@@ -48,6 +54,8 @@ We will delete the embedding when **any** of these happens, whichever is earlies
 
 When we delete, the numbers are removed from the data file on the school's AI machine.
 
+**The feeling estimates are kept separately from your child's face data.** We keep them while your child is enrolled at the school. They are deleted when your child's record is removed from the school's system. You can also ask us to delete them earlier, at any time, using the contact points in Section 10.
+
 ## 5. Your right to withdraw
 
 You can withdraw consent **at any time, for any reason, without explanation**. To withdraw:
@@ -58,9 +66,11 @@ You can withdraw consent **at any time, for any reason, without explanation**. T
 
 We will:
 
-- Stop using your child's face for attendance immediately.
-- Remove the face data in line with the retention rules in Section 4.
-- Switch your child to manual attendance.
+- Record your withdrawal at once. Feeling estimates for your child stop, and the change takes effect within about a minute.
+- Block any new enrolment of your child's face.
+- Remove your child's face data from the school's AI machine. The school's administrator does this by hand, so it does not happen automatically.
+
+Until the administrator has removed the face data, the camera may still recognise your child during attendance taking. Your child can always be marked present by roll call. You can ask the school to remove the face data sooner, using the contact points in Section 10.
 
 You can check the withdrawal status in the Parent Portal at any time. If the face data has not been removed, please remind the school using the contact points in Section 10.
 
@@ -70,7 +80,7 @@ There is **no penalty** to your child or to you for withdrawing.
 
 You can choose **"No"** below. If you do:
 
-- We will not capture or store any face data for your child.
+- We will not capture or store any face data for your child, and we will not record any feeling estimates for your child.
 - Your child will be marked present using manual attendance (the teacher calls each pupil's name).
 - This will **not** affect your child's grades, behaviour record, school standing, or any other matter.
 
@@ -123,13 +133,15 @@ For independent complaints:
 
 ---
 
+**If you said Yes before, please read this Notice again.** It now covers a second use of your child's face data: estimating engagement (attention and feelings) during lessons. Please read it and answer again. Until you answer, camera attendance continues for your child on your earlier Yes, and feeling reading is paused for your child. If you answer No, the steps in Section 5 apply.
+
 ## Your decision
 
 > Please choose one option below.
 
-**○ Yes, I consent.** I am the parent or legal guardian of the named child. I have read and understood this Notice. I give PRISM-AI explicit consent to capture, store, and use my child's face data for automated attendance, as described above. I understand I can withdraw this consent at any time.
+**○ Yes, I consent.** I am the parent or legal guardian of the named child. I have read and understood this Notice. I give PRISM-AI explicit consent to capture, store, and use my child's face data for automated attendance, and to estimate my child's engagement (attention and feelings) during lessons, as described above. I understand I can withdraw this consent at any time.
 
-**○ No, I do not consent.** Please mark my child's attendance manually (teacher calls names). My child's right to attend school is not affected. I understand I can change this decision later.
+**○ No, I do not consent.** Please mark my child's attendance manually (teacher calls names). No feeling estimates are to be recorded for my child. My child's right to attend school is not affected. I understand I can change this decision later.
 
 ---
 

@@ -24,6 +24,7 @@ const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
 const { probeMjpegStream } = require('./streamReadiness');
+const feelingConsent = require('./feelingConsent');
 
 const app = express();
 const PORT = 3001;
@@ -60,6 +61,11 @@ if (SUPABASE_URL && SUPABASE_SECRET_KEY) {
 // guarded error result and the scheduler below stays idle.
 const emailDigest = require('./email-digest');
 emailDigest.init(supabase);
+
+// Feeling-reading consent gate (decision A2, server/feelingConsent.js):
+// share the service-role client above; without Supabase every lookup
+// returns an error and the engagement gate below stays closed.
+feelingConsent.init(supabase);
 
 // ── App Settings (cached) ────────────────────────────────────────────────────
 // Single editable row (id=1) managed by the Admin Panel (migration 0005). Read
@@ -863,6 +869,21 @@ async function persistEngagementBatch(detections, classroomId, dateStr) {
       if (!det || !det.emotion) continue;
       const student = await resolveEngagementStudent(det);
       if (!student || sampled.has(student.id)) continue;
+
+      // Feeling-reading consent gate (decision A2, 2026-11-24): a feeling
+      // reading is stored only when the child's latest consent is a yes
+      // given under the CURRENT consent form version. Lookups are cached
+      // for 60s (feelingConsent.js). Any lookup failure stores nothing for
+      // this tick and logs one warning below: a privacy promise must fail
+      // closed, never open.
+      const version = await feelingConsent.getCurrentBiometricVersion();
+      const consent = await feelingConsent.getLatestConsent(student.id);
+      if (version.error || consent.error) {
+        console.warn(`[engagement] consent check failed for ${student.full_name}, feeling record skipped this tick:`, version.error || consent.error);
+        continue;
+      }
+      if (!feelingConsent.allowsFeelingReadings(consent.consent, version.version)) continue;
+
       sampled.set(student.id, student);
       const { error: engErr } = await supabase
         .from('engagement_records')

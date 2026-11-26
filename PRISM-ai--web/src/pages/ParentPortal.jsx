@@ -8,6 +8,7 @@ import useNotifications from '../hooks/useNotifications';
 import useSchoolEvents from '../hooks/useSchoolEvents';
 import { supabase } from '../lib/supabase';
 import { attendanceRate } from '../lib/attendanceRate';
+import { POLICY_VERSIONS } from '../legal/version';
 import './ParentPortal.css';
 
 // App "today" anchor — the real current date.
@@ -151,7 +152,7 @@ export default function ParentPortal() {
     let cancelled = false;
     supabase
       .from('biometric_consents')
-      .select('granted, revoked_at, granted_at, student_id')
+      .select('granted, revoked_at, granted_at, student_id, policy_version')
       .eq('student_id', childId)
       .is('revoked_at', null)
       .order('created_at', { ascending: false })
@@ -162,6 +163,16 @@ export default function ParentPortal() {
       });
     return () => { cancelled = true; };
   }, [childId]);
+
+  // Decision A2: a yes recorded under an older consent form version must be
+  // asked again, because the notice now also covers feeling estimates. A no
+  // stands and is never re-asked, and attendance never depends on the version.
+  // Legacy rows with no stored version count as older, so they are re-asked.
+  const needsReview = Boolean(
+    biometricConsent
+    && biometricConsent.granted
+    && biometricConsent.policy_version !== POLICY_VERSIONS.biometric,
+  );
 
   // Upcoming school events: next 30 days from "today"
   const eventFromDate = useMemo(() => toISODate(APP_TODAY), []);
@@ -412,7 +423,20 @@ export default function ParentPortal() {
             </Link>
           </section>
         )}
-        {childId && biometricConsent && (
+        {childId && biometricConsent && needsReview && (
+          <section className="pp-consent-banner pp-consent-banner-needed reveal reveal-1">
+            <span className="tape tl" />
+            <div className="pp-consent-icon"><ShieldAlert size={22} /></div>
+            <div className="pp-consent-text">
+              <strong>Action needed: consent notice updated for {childName}</strong>
+              <p>The consent notice now also covers estimating your child&apos;s feelings and attention during lessons. Please read it and answer again. Until you do, attendance by camera continues, and feeling reading is paused.</p>
+            </div>
+            <Link to={`/parent/consent/${childId}`} className="btn btn-primary">
+              Review now
+            </Link>
+          </section>
+        )}
+        {childId && biometricConsent && !needsReview && (
           <section className={`pp-consent-banner ${biometricConsent.granted ? 'pp-consent-banner-yes' : 'pp-consent-banner-no'} reveal reveal-1`}>
             <span className="tape tr" />
             <div className="pp-consent-icon">
