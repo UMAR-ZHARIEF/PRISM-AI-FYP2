@@ -16,7 +16,7 @@ Because your child is below 18 years old, only **you, the parent or legal guardi
 
 ## 2. What is "face data"
 
-When your child stands in front of the school's attendance camera, the AI does **not** save a photograph. Instead, it converts the image into a list of 512 numbers (a "face embedding") that describes the geometry of your child's face — like a unique fingerprint, but made of numbers.
+When your child is in front of the camera in the classroom, the AI does **not** save a photograph. Instead, it converts the image into a list of 512 numbers (a "face embedding") that describes the geometry of your child's face — like a unique fingerprint, but made of numbers.
 
 These numbers are then compared to the embeddings of all enrolled pupils to identify your child.
 
@@ -33,7 +33,7 @@ If you consent, we will:
 1. Capture your child's face once during registration (at the school office, in your presence if requested).
 2. Generate the embedding from that capture.
 3. Store the embedding in a server-side data file on the school's AI machine.
-4. Use it to mark your child present when they walk past the school's attendance camera.
+4. Use it to mark your child present during lessons in the classroom.
 5. During lessons, estimate how engaged your child is, and keep a daily summary of it. Your child's teachers and the school administrator can see these estimates.
 
 We will **not**:

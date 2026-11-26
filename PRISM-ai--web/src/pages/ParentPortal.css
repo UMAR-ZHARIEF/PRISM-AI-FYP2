@@ -499,6 +499,10 @@
 .pp-stats {
   margin-bottom: 36px;
 }
+/* Period caption above the four stat cards (shared .eyebrow look). */
+.pp-stats-caption {
+  margin: 0 0 10px;
+}
 .pp-stat {
   position: relative;
   box-shadow: var(--shadow-paper);

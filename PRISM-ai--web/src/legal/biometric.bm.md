@@ -16,7 +16,7 @@ Kerana anak anda berusia di bawah 18 tahun, hanya **anda, ibu bapa atau penjaga 
 
 ## 2. Apakah "data wajah"
 
-Apabila anak anda berdiri di hadapan kamera kehadiran sekolah, AI **tidak** menyimpan gambar. Sebaliknya, ia menukar imej kepada senarai 512 nombor ("embedding wajah") yang menerangkan geometri wajah anak anda — seperti cap jari unik, tetapi diperbuat daripada nombor.
+Apabila anak anda berada di hadapan kamera di dalam kelas, AI **tidak** menyimpan gambar. Sebaliknya, ia menukar imej kepada senarai 512 nombor ("embedding wajah") yang menerangkan geometri wajah anak anda — seperti cap jari unik, tetapi diperbuat daripada nombor.
 
 Nombor-nombor ini kemudian dibandingkan dengan embedding semua murid yang berdaftar untuk mengenal pasti anak anda.
 
@@ -33,7 +33,7 @@ Jika anda bersetuju, kami akan:
 1. Menangkap wajah anak anda sekali semasa pendaftaran (di pejabat sekolah, dengan kehadiran anda jika diminta).
 2. Menjana embedding daripada tangkapan tersebut.
 3. Menyimpan embedding dalam fail data sebelah-pelayan pada mesin AI sekolah.
-4. Menggunakannya untuk menanda anak anda hadir apabila mereka berjalan melepasi kamera kehadiran sekolah.
+4. Menggunakannya untuk menanda anak anda hadir semasa pelajaran di dalam kelas.
 5. Semasa pelajaran, menganggar tahap penglibatan anak anda, dan menyimpan ringkasan hariannya. Guru anak anda dan pentadbir sekolah boleh melihat anggaran ini.
 
 Kami **tidak** akan:

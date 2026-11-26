@@ -111,4 +111,12 @@
   .legal-gate-header h2 {
     font-size: 22px;
   }
+  /* Stack the actions so "I Agree and Continue" fits one line at phone
+     widths instead of wrapping to three in a half-width row button. */
+  .legal-gate-actions {
+    flex-direction: column;
+  }
+  .legal-gate-actions .btn {
+    width: 100%;
+  }
 }

@@ -204,7 +204,8 @@ export default function ParentPortal() {
 
   // Weekly stats — last 7 calendar days (relative to APP_TODAY) using DB records.
   // attendanceRate = shared utility ((present + late) / total), so a late mark
-  // still counts as attended, consistent with every other page; 0% until records exist.
+  // still counts as attended, consistent with every other page; null until records
+  // exist (rendered as the same '—' no-data mark the Reports page uses).
   const weeklyStats = useMemo(() => {
     const weekAgo = new Date(APP_TODAY);
     weekAgo.setDate(weekAgo.getDate() - 7);
@@ -218,7 +219,7 @@ export default function ParentPortal() {
       else if (r.status === 'late') late++;
     });
     const { rate } = attendanceRate(weekRecords);
-    return { present, absent, late, attendanceRate: rate != null ? Math.round(rate) : 0 };
+    return { present, absent, late, attendanceRate: rate != null ? Math.round(rate) : null };
   }, [attendanceRecords]);
 
   // Calendar grid
@@ -448,7 +449,7 @@ export default function ParentPortal() {
               </strong>
               <p>
                 {biometricConsent.granted
-                  ? `${childName}'s face data is being used for attendance. You can withdraw consent any time.`
+                  ? `${childName}'s face data is being used for automated attendance, and to estimate attention and feelings during lessons. You can withdraw consent any time.`
                   : `${childName} is being marked present manually. You can change this any time.`}
               </p>
             </div>
@@ -504,6 +505,9 @@ export default function ParentPortal() {
         </section>
 
         {/* === STATS === */}
+        {/* The four cards below count only this window (see weeklyStats), so the
+            period is stated here; '—' shows on the rate card when it is empty. */}
+        <p className="eyebrow pp-stats-caption">Last 7 days</p>
         <section className="pp-stats grid-4 reveal reveal-3">
           <div className="stat-card s-green pp-stat pp-stat-1">
             <div className="stat-info">
@@ -525,7 +529,16 @@ export default function ParentPortal() {
           </div>
           <div className="stat-card s-blue pp-stat pp-stat-4">
             <div className="stat-info">
-              <h3>{weeklyStats.attendanceRate}<span className="pp-pct">%</span></h3>
+              {/* No records in the window: same '—' no-data mark as Reports.jsx,
+                  with the % hidden; otherwise the rounded percentage. */}
+              <h3>
+                {weeklyStats.attendanceRate == null ? '—' : (
+                  <>
+                    {weeklyStats.attendanceRate}
+                    <span className="pp-pct">%</span>
+                  </>
+                )}
+              </h3>
               <p>Attendance Rate</p>
             </div>
           </div>

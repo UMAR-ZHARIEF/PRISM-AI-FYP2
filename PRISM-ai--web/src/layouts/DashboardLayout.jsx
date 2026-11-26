@@ -69,7 +69,7 @@ export default function DashboardLayout() {
   const userRef = useRef(null);
 
   const { years, loading: yearsLoading } = useYears();
-  const { classSections } = useClassSections();
+  const { classSections, loading: sectionsLoading } = useClassSections();
   const { notifications, unreadCount, markAllRead } = useNotifications();
   const { user, profile, signOut } = useAuth();
 
@@ -204,8 +204,14 @@ export default function DashboardLayout() {
               <span>/</span>
               <span className="breadcrumb-current">{getPageTitle()}</span>
             </div>
+            {/* Topbar year control. While the layout's own class-section list
+                is still resolving, render nothing in this slot: the empty list
+                would otherwise flash "Class: Assigned" (or "All My Classes (0)")
+                before snapping to the real homeroom control. Loaded behaviour
+                is unchanged for teachers and admins. */}
             {showYearDropdown && (
               isTeacher ? (
+                sectionsLoading ? null : (
                 teacherClassSections.length <= 1 ? (
                   <div className="teacher-assigned-badge" title="Your assigned class">
                     <span className="teacher-badge-pill">
@@ -233,6 +239,7 @@ export default function DashboardLayout() {
                       );
                     })}
                   </select>
+                )
                 )
               ) : (
                 <select

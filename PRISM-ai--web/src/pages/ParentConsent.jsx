@@ -244,8 +244,8 @@ export default function ParentConsent() {
             </strong>
             <small>
               {lang === 'en'
-                ? "I have read the notice above. I give PRISM-AI explicit consent to capture, store, and use my child's face data for automated attendance."
-                : 'Saya telah membaca notis di atas. Saya memberi PRISM-AI persetujuan nyata untuk menangkap, menyimpan, dan menggunakan data wajah anak saya untuk kehadiran automatik.'}
+                ? "I have read the notice above. I give PRISM-AI explicit consent to capture, store, and use my child's face data for automated attendance, and to estimate my child's engagement (attention and feelings) during lessons."
+                : 'Saya telah membaca notis di atas. Saya memberi PRISM-AI persetujuan nyata untuk menangkap, menyimpan, dan menggunakan data wajah anak saya untuk kehadiran automatik, dan untuk menganggar penglibatan anak saya (tumpuan dan perasaan) semasa pelajaran.'}
             </small>
           </span>
         </label>

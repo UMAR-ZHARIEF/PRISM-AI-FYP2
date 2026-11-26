@@ -55,9 +55,7 @@ export default function Reports() {
   // Hooks: load real attendance, students, and class sections for the picked year.
   const { records, loading: attLoading, error: attError } = useAttendance({ fromDate, toDate });
   const { students: yearStudents, loading: stuLoading } = useStudents({ year: selectedYear });
-  const { classSections } = useClassSections({ year: selectedYear });
-
-  const loading = attLoading || stuLoading;
+  const { classSections, loading: sectionsLoading } = useClassSections({ year: selectedYear });
 
   // class_section_id -> name lookup (used to label records and filter dropdown).
   const classNameById = useMemo(() => {
@@ -101,8 +99,18 @@ export default function Reports() {
 
   const hasHomeroom = Array.isArray(myClassSectionIds) && myClassSectionIds.length > 0;
 
-  // Strict teacher scoping: teachers can only view reports for their assigned class
-  const scopeToMine = isTeacher && hasHomeroom;
+  // Strict teacher scoping: teachers can only view reports for their assigned
+  // class. While the section list has not resolved yet, the empty list must not
+  // drop a homeroom teacher back to whole-school data, so pending counts as
+  // scoped. Once the list has loaded, a teacher with no homeroom still falls
+  // through to the school-wide view, exactly as before.
+  const scopeToMine = isTeacher && (hasHomeroom || sectionsLoading);
+
+  // Page loading gate. For teachers it also waits on the class-section query
+  // that decides their scope: while it runs, every panel below keeps its
+  // loading state (dashes/skeletons) instead of flashing whole-school numbers,
+  // and the export buttons stay blocked. Admins are unaffected.
+  const loading = attLoading || stuLoading || (isTeacher && sectionsLoading);
   const myClasses = useMemo(() => {
     if (!profile?.id) return [];
     return classSections.filter(s => s.homeroom_teacher_id === profile.id);
@@ -521,7 +529,9 @@ export default function Reports() {
           <p className="reports-subtitle">
             {isTeacher && hasHomeroom
               ? (myClasses.length > 1 ? `Assigned Classes (${myClasses.length}): ${assignedClassLabel}` : `Assigned Class: ${assignedClassLabel}`)
-              : (isTeacher ? 'No class assigned — please contact admin' : 'Showing all classes')}
+              : (isTeacher
+                ? (sectionsLoading ? '' : 'No class assigned — please contact admin')
+                : 'Showing all classes')}
           </p>
           {isTeacher && hasHomeroom && (
             <div className="scope-toggle no-print" role="region" aria-label="Assigned Class">
@@ -531,7 +541,7 @@ export default function Reports() {
               </span>
             </div>
           )}
-          {isTeacher && !hasHomeroom && (
+          {isTeacher && !hasHomeroom && !sectionsLoading && (
             <p className="scope-note">You are not assigned to any class in the database. Please contact an administrator.</p>
           )}
         </div>
