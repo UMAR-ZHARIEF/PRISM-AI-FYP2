@@ -37,10 +37,10 @@
 
 **PRISM-AI** is an automated school attendance and engagement monitoring platform tailored for Malaysian primary schools (following the standard **KSSR** curriculum). 
 
-Traditional school roll calls suffer from manual data entry errors, bottleneck queues at entrance gates, and a lack of real-time visibility for parents and administrators. PRISM-AI replaces outdated paper registers and barcode cards with **real-time edge AI facial recognition** and **affective engagement tracking**, seamlessly integrated into a hosted PostgreSQL database with role-based parental and administrative portals.
+Traditional school roll calls suffer from manual data entry errors, lost lesson time, and a lack of real-time visibility for parents and administrators. PRISM-AI replaces outdated paper registers and barcode cards with **real-time edge AI facial recognition** and **affective engagement tracking** in the classroom during lessons, seamlessly integrated into a hosted PostgreSQL database with role-based parental and administrative portals.
 
 ### 🎯 Key Objectives
-1. **Frictionless Morning Check-Ins**: Instantly recognize students as they walk past the entrance camera at up to 30 FPS, marking attendance automatically without stopping.
+1. **Frictionless Classroom Attendance**: Recognize enrolled pupils as the classroom camera sees them during lessons, marking them present automatically (late after the configured cut-off time), while teachers always keep the manual roll call as a fallback.
 2. **Student Well-being & Engagement Tracking**: Detect student affective states and calculate classroom engagement rates to flag students at academic or emotional risk early.
 3. **Strict Teacher Scoping & Data Privacy**: Enforce strict PostgreSQL Row Level Security (RLS) ensuring teachers manage only their designated classes.
 4. **Parent Transparency & Peace of Mind**: Provide parents with a dedicated mobile-friendly portal displaying exact arrival times, attendance percentages, and direct teacher contact.
@@ -92,7 +92,7 @@ The project consists of 4 distinct operational tiers working in concert:
 - **Child-Process Supervision**: Teachers start and stop the AI directly from the web interface without touching the terminal. The Express bridge auto-monitors process health.
 
 ### 2. 🧠 Affective Emotion & Engagement Engine
-- **YOLOv8 Emotion Engine (`best_v2.pt`)**: Extracts face crops and classifies emotional states (focused, neutral, fatigued, stressed).
+- **YOLOv8 Emotion Engine (`best_v2.onnx`)**: Extracts face crops during lessons and classifies each visible pupil into one of ten feeling labels (Angry, Disgust, Excited, Fear, Happy, Sad, Serious, Thinking, Worried, Neutral), storing one reading per pupil every 10 seconds; a pupil out of view for a minute is recorded as not engaged for that stretch. Readings feed a same-day warning flag and a two-week warning score (low, watch, high) visible only to teachers and the school administrator, never to parents.
 - **Engagement Scoring**: Aggregates attentiveness percentages across classes to identify disengagement trends.
 - **Dedicated Engagement Dashboard**: Explore school-wide or class-specific engagement metrics, risk badges, and historical trends.
 
@@ -155,7 +155,7 @@ PRISM-AI/
 │   ├── enroll_student.py      # Interactive face enrollment CLI utility
 │   ├── export_models.py       # Model export and optimization
 │   ├── requirements.txt       # Python dependencies (onnxruntime-directml, insightface)
-│   └── best_v2.pt             # YOLOv8 emotion classification weights
+│   └── best_v2.onnx           # YOLOv8 emotion model in use (exported from best_v2.pt)
 ├── supabase/                  # Database definitions
 │   ├── migrations/            # 10 sequential, idempotent SQL migrations
 │   └── seed.sql               # Reference seed data (Years, Subjects, Class Sections)

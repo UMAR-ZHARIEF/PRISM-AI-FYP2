@@ -21,6 +21,23 @@ const CLASS_COLORS = ['#2F75C9', '#E04A3F', '#4FA764', '#EA8534', '#F2C744'];
 // Avatar colour rotation for table rows
 const AVA_COLORS = ['r', 'y', 'g', 'o', 'k'];
 
+// Resolve the class-section row behind a student or record: the hook-loaded
+// section list first, then the section joined onto the student/record, then
+// the id -> name map. Null when nothing resolves.
+function resolveClassSection(sectionById, classNameById, csid, joinedSection) {
+  return sectionById[csid] || joinedSection || (classNameById[csid] ? { name: classNameById[csid] } : null);
+}
+
+// Label for a class section: bare name when one year is selected (or the
+// section's year is unknown); "Year N Name" when all years are shown, so
+// same-named classes in different years stay apart.
+function classSectionLabel(section, selectedYear) {
+  const name = section?.name;
+  if (!name) return '';
+  if (selectedYear != null || section.year_num == null) return name;
+  return `Year ${section.year_num} ${name}`;
+}
+
 export default function Reports() {
   const [dateRange, setDateRange] = useState('week');
   const [filterClass, setFilterClass] = useState('all');
@@ -61,6 +78,15 @@ export default function Reports() {
   const classNameById = useMemo(() => {
     const m = {};
     (classSections || []).forEach(cs => { if (cs && cs.id) m[cs.id] = cs.name; });
+    return m;
+  }, [classSections]);
+
+  // class_section_id -> full section row (name + year), for grouping and
+  // labelling per SECTION: same-named classes in different years (e.g.
+  // Year 1 Bestari vs Year 6 Bestari) are different classes.
+  const sectionById = useMemo(() => {
+    const m = {};
+    (classSections || []).forEach(cs => { if (cs && cs.id) m[cs.id] = cs; });
     return m;
   }, [classSections]);
 
@@ -250,7 +276,7 @@ export default function Reports() {
     ];
   }, [monthlyData]);
 
-  // Class comparison chart: HONEST per-class rate for today's records.
+  // Class comparison chart: HONEST per-class-section rate for today's records.
   // Rule: every student enrolled in the class is expected marked today, and
   // UNMARKED students count as ABSENT — rate = (present + late marks today) /
   // (students enrolled in the class). A class with 6 of 91 marked shows
@@ -259,33 +285,45 @@ export default function Reports() {
   // the students actually marked today so inconsistent data (marks whose
   // student rows are missing from the enrollment list) cannot push a rate
   // past 100%.
+  // Records group by class SECTION id, not by name: same-named classes in
+  // different years (e.g. Year 1 Bestari vs Year 6 Bestari) are different
+  // classes and get separate bars. Labels are bare names when one year is
+  // selected, "Year N Name" otherwise; bars sort by year, then name.
   const classCompareData = useMemo(() => {
-    const enrolledByName = {};
+    const enrolledBySection = {};
     scopedStudents.forEach(s => {
-      const cname = s.class_section?.name || classNameById[s.class_section_id];
-      if (!cname) return;
-      enrolledByName[cname] = (enrolledByName[cname] || 0) + 1;
+      const csid = s.class_section_id;
+      if (csid) enrolledBySection[csid] = (enrolledBySection[csid] || 0) + 1;
     });
     const buckets = {};
     todayRecords.forEach(r => {
       const sid = r.student_id;
       const stu = studentsById[sid] || r.student;
       const csid = stu?.class_section_id;
-      const cname = (stu?.class_section?.name) || classNameById[csid];
-      if (!cname) return;
-      if (!buckets[cname]) buckets[cname] = [];
-      buckets[cname].push(r);
+      const sec = resolveClassSection(sectionById, classNameById, csid, stu?.class_section);
+      // Unchanged fallback: a record whose class cannot be resolved at all
+      // stays out of the chart.
+      if (!csid || !sec?.name) return;
+      if (!buckets[csid]) buckets[csid] = { sec, records: [] };
+      buckets[csid].records.push(r);
     });
-    return Object.keys(buckets).sort().map(name => {
-      const bucket = buckets[name];
-      // Numerator still comes from the shared utility, which counts late as
-      // attended. Denominator = enrolled students (floored at the marked
-      // count; see comment above).
-      const { present, late } = attendanceRate(bucket);
-      const denom = Math.max(enrolledByName[name] || 0, bucket.length);
-      return { name, rate: Math.round(((present + late) / denom) * 100) };
-    });
-  }, [todayRecords, studentsById, classNameById, scopedStudents]);
+    return Object.keys(buckets)
+      .map(csid => {
+        const { sec, records } = buckets[csid];
+        // Numerator still comes from the shared utility, which counts late as
+        // attended. Denominator = enrolled students (floored at the marked
+        // count; see comment above).
+        const { present, late } = attendanceRate(records);
+        const denom = Math.max(enrolledBySection[csid] || 0, records.length);
+        return {
+          name: classSectionLabel(sec, selectedYear),
+          rate: Math.round(((present + late) / denom) * 100),
+          // Sections with an unknown year sort last, after the real years.
+          year: sec.year_num != null ? sec.year_num : Number.MAX_SAFE_INTEGER,
+        };
+      })
+      .sort((a, b) => (a.year - b.year) || a.name.localeCompare(b.name));
+  }, [todayRecords, studentsById, sectionById, classNameById, scopedStudents, selectedYear]);
 
   // "Needs Attention" + "Perfect Attendance" — driven by per-student rates in range.
   const studentRows = useMemo(() => {
@@ -309,43 +347,50 @@ export default function Reports() {
     [studentRows]
   );
 
-  // Detailed table rows: today's records, sorted/filtered by class.
+  // Detailed table rows: today's records, sorted/filtered by class section.
   // attendanceRate stays null when the student has no records in range.
   const detailedRows = useMemo(() => {
     return todayRecords.map(r => {
       const stu = studentsById[r.student_id] || r.student || {};
-      const cname = stu.class_section?.name || classNameById[stu.class_section_id] || '';
+      const sec = resolveClassSection(sectionById, classNameById, stu.class_section_id, stu.class_section);
       return {
         studentId: r.student_id,
+        sectionId: stu.class_section_id || null,
         name: stu.full_name || '—',
-        class: cname,
+        // All-years view: "Year N Name" so two rows from different years
+        // with the same class name stay apart; single-year view: bare name.
+        class: classSectionLabel(sec, selectedYear),
         status: r.status,
         timeIn: r.arrival_time || '-',
         attendanceRate: ratesByStudent[r.student_id] != null ? ratesByStudent[r.student_id] : null,
       };
     });
-  }, [todayRecords, studentsById, classNameById, ratesByStudent]);
+  }, [todayRecords, studentsById, sectionById, classNameById, selectedYear, ratesByStudent]);
 
-  // Class list for the filter dropdown — hook-loaded sections only. When the
-  // sections query fails or returns nothing, the dropdown stays honestly empty
-  // (just "All Classes") instead of falling back to static mock names.
+  // Class list for the filter dropdown — one entry per class SECTION (not
+  // per name), labelled like the chart bars, so same-named classes in
+  // different years stay separate filters. Hook-loaded sections only. When
+  // the sections query fails or returns nothing, the dropdown stays honestly
+  // empty (just "All Classes") instead of falling back to static mock names.
   // When the teacher is scoped to their homerooms, only list those.
   const classList = useMemo(() => {
     const sectionsForList = scopeToMine
       ? (classSections || []).filter(cs => myClassSectionIds.includes(cs.id))
       : (classSections || []);
-    return Array.from(new Set(sectionsForList.map(cs => cs.name).filter(Boolean)));
-  }, [classSections, scopeToMine, myClassSectionIds]);
+    return sectionsForList
+      .filter(cs => cs && cs.id && cs.name)
+      .map(cs => ({ id: cs.id, label: classSectionLabel(cs, selectedYear) }));
+  }, [classSections, scopeToMine, myClassSectionIds, selectedYear]);
 
   // Class filter as actually applied: a previously chosen class that falls
   // outside the current list (scope or year change) filters as "all" instead
   // of being reset with a setState-in-effect.
-  const activeFilterClass = filterClass !== 'all' && !classList.includes(filterClass)
+  const activeFilterClass = filterClass !== 'all' && !classList.some(c => c.id === filterClass)
     ? 'all'
     : filterClass;
 
   const filteredAttendance = useMemo(() => {
-    const base = detailedRows.filter(a => activeFilterClass === 'all' || a.class === activeFilterClass);
+    const base = detailedRows.filter(a => activeFilterClass === 'all' || a.sectionId === activeFilterClass);
     if (!sortCol) return base;
     const sorted = [...base].sort((a, b) => {
       const av = a[sortCol] != null ? a[sortCol] : '';
@@ -533,14 +578,6 @@ export default function Reports() {
                 ? (sectionsLoading ? '' : 'No class assigned — please contact admin')
                 : 'Showing all classes')}
           </p>
-          {isTeacher && hasHomeroom && (
-            <div className="scope-toggle no-print" role="region" aria-label="Assigned Class">
-              <span className="tape tl" />
-              <span className="scope-pill is-active" style={{ cursor: 'default' }}>
-                {myClasses.length > 1 ? `Classes (${myClasses.length}): ${assignedClassLabel}` : `Class: ${assignedClassLabel}`}
-              </span>
-            </div>
-          )}
           {isTeacher && !hasHomeroom && !sectionsLoading && (
             <p className="scope-note">You are not assigned to any class in the database. Please contact an administrator.</p>
           )}
@@ -718,7 +755,7 @@ export default function Reports() {
           </div>
           <select className="search-input report-class-select" value={activeFilterClass} onChange={e => setFilterClass(e.target.value)}>
             <option value="all">All Classes</option>
-            {classList.map(c => <option key={c} value={c}>{c}</option>)}
+            {classList.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
           </select>
         </div>
         <table>

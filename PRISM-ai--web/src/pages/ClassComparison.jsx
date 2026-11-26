@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useContext } from 'react';
+import { useState, useMemo, useEffect, useCallback, useContext } from 'react';
 import { Link } from 'react-router-dom';
 import { BarChart3, Users, Filter, Check, X, ArrowUp, ArrowDown } from 'lucide-react';
 import {
@@ -70,6 +70,14 @@ export default function ClassComparison() {
   const [sortDir, setSortDir] = useState('asc');
 
   const yearNum = selectedYear === 'all' ? undefined : Number(selectedYear);
+
+  // Label for a class section in the charts, cards and table: the bare name
+  // when one year is selected, otherwise "Name · YN" so same-named classes
+  // from different years stay distinct. Same pattern as the class picker.
+  const classLabel = useCallback(
+    (cls) => (yearNum == null ? `${cls.name} · Y${cls.year_num}` : cls.name),
+    [yearNum]
+  );
 
   /* ── Load class sections (drives the picker) ── */
   const { classSections, loading: sectionsLoading } = useClassSections({ year: yearNum });
@@ -233,22 +241,29 @@ export default function ClassComparison() {
       const { present, late } = attendanceRate(recs);
       const attended = present + late;
       const denom = Math.max(enrolled * days, attended);
-      return { name: cls.name, rate: denom > 0 ? Math.round((attended / denom) * 100) : null };
+      return {
+        id: cls.id,
+        name: classLabel(cls),
+        className: cls.name,
+        rate: denom > 0 ? Math.round((attended / denom) * 100) : null,
+      };
     });
-  }, [activeClasses, studentsBySection, recordsBySection]);
+  }, [activeClasses, studentsBySection, recordsBySection, classLabel]);
 
   /* ── Today's attendance counts per class ── */
   const todayData = useMemo(() => {
     return activeClasses.map(cls => {
       const recs = (recordsBySection.get(cls.id) || []).filter(r => r.date === todayIso);
       return {
-        name: cls.name,
+        id: cls.id,
+        name: classLabel(cls),
+        className: cls.name,
         Present: recs.filter(r => r.status === 'present').length,
         Absent: recs.filter(r => r.status === 'absent').length,
         Late: recs.filter(r => r.status === 'late').length,
       };
     });
-  }, [activeClasses, recordsBySection, todayIso]);
+  }, [activeClasses, recordsBySection, todayIso, classLabel]);
 
   /* ── Demographics per class ── */
   const demographics = useMemo(() => {
@@ -262,9 +277,14 @@ export default function ClassComparison() {
       const maxAge = ages.length > 0 ? Math.max(...ages) : 0;
       const male = classStudents.filter(s => (s.gender || '').toLowerCase().startsWith('m')).length;
       const female = classStudents.filter(s => (s.gender || '').toLowerCase().startsWith('f')).length;
-      return { name: cls.name, avgAge, minAge, maxAge, male, female, total: classStudents.length };
+      return {
+        id: cls.id,
+        name: classLabel(cls),
+        className: cls.name,
+        avgAge, minAge, maxAge, male, female, total: classStudents.length,
+      };
     });
-  }, [activeClasses, studentsBySection]);
+  }, [activeClasses, studentsBySection, classLabel]);
 
   /* ── Summary table data ── */
   const summaryData = useMemo(() => {
@@ -296,7 +316,9 @@ export default function ClassComparison() {
       const male = classStudents.filter(s => (s.gender || '').toLowerCase().startsWith('m')).length;
       const female = classStudents.filter(s => (s.gender || '').toLowerCase().startsWith('f')).length;
       return {
-        class: cls.name,
+        id: cls.id,
+        class: classLabel(cls),
+        className: cls.name,
         total: classStudents.length,
         present,
         absent,
@@ -308,7 +330,7 @@ export default function ClassComparison() {
         female,
       };
     });
-  }, [activeClasses, studentsBySection, recordsBySection, todayIso]);
+  }, [activeClasses, studentsBySection, recordsBySection, todayIso, classLabel]);
 
   /* ── Sort logic for summary table ── */
   const sortedSummary = useMemo(() => {
@@ -527,7 +549,7 @@ export default function ClassComparison() {
                 <Tooltip content={<ClassTooltip />} />
                 <Bar dataKey="rate" name="Attendance Rate" radius={[3, 3, 0, 0]}>
                   {attendanceRateData.map((entry) => (
-                    <Cell key={entry.name} fill={colorFor(entry.name)} />
+                    <Cell key={entry.id ?? entry.name} fill={colorFor(entry.className)} />
                   ))}
                 </Bar>
               </BarChart>
@@ -576,12 +598,12 @@ export default function ClassComparison() {
               <div className="comparison-age-grid">
                 {demographics.map((d) => (
                   <div
-                    key={d.name}
+                    key={d.id ?? d.name}
                     className="comparison-age-card"
-                    style={{ '--cc': colorFor(d.name) }}
+                    style={{ '--cc': colorFor(d.className) }}
                   >
                     <div className="comparison-age-header">
-                      <span className="comparison-age-class" style={{ color: colorFor(d.name) }}>
+                      <span className="comparison-age-class" style={{ color: colorFor(d.className) }}>
                         {d.name}
                       </span>
                       <span className="comparison-age-count mono">{d.total} students</span>
@@ -598,7 +620,7 @@ export default function ClassComparison() {
                             style={{
                               left: `${((d.minAge - 6) / 7) * 100}%`,
                               width: `${((d.maxAge - d.minAge + 1) / 7) * 100}%`,
-                              background: colorFor(d.name),
+                              background: colorFor(d.className),
                             }}
                           />
                         </div>
@@ -625,8 +647,8 @@ export default function ClassComparison() {
                     { name: 'Female', value: d.female },
                   ];
                   return (
-                    <div key={d.name} className="comparison-gender-card">
-                      <h4 style={{ color: colorFor(d.name) }}>{d.name}</h4>
+                    <div key={d.id ?? d.name} className="comparison-gender-card">
+                      <h4 style={{ color: colorFor(d.className) }}>{d.name}</h4>
                       <div className="comparison-gender-chart-wrap">
                         <ResponsiveContainer width="100%" height={120}>
                           <PieChart>
@@ -697,9 +719,9 @@ export default function ClassComparison() {
                       : row.rate >= 75 ? 'var(--yellow)'
                       : 'var(--red)';
                     return (
-                      <tr key={row.class}>
+                      <tr key={row.id ?? row.class}>
                         <td>
-                          <span className="comparison-table-class" style={{ borderColor: colorFor(row.class), color: colorFor(row.class) }}>
+                          <span className="comparison-table-class" style={{ borderColor: colorFor(row.className), color: colorFor(row.className) }}>
                             {row.class}
                           </span>
                         </td>

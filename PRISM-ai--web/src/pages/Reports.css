@@ -25,7 +25,7 @@
   margin: 8px 0 0;
 }
 
-/* ---------- Subtitle + scope toggle (teachers) ---------- */
+/* ---------- Subtitle + scope note (teachers) ---------- */
 .reports-subtitle {
   font-family: var(--accent);
   font-weight: 700;
@@ -34,43 +34,6 @@
   margin: 4px 0 0;
   transform: rotate(-1deg);
   display: inline-block;
-}
-.reports-page .scope-toggle {
-  position: relative;
-  display: inline-flex;
-  align-items: stretch;
-  gap: 0;
-  margin-top: 12px;
-  padding: 5px;
-  background: var(--paper-light);
-  clip-path: var(--cut-pill);
-  box-shadow: var(--shadow-paper);
-  transform: rotate(-0.8deg);
-}
-.reports-page .scope-toggle .tape {
-  top: -10px;
-  left: 14px;
-}
-.reports-page .scope-toggle .scope-pill {
-  border: 0;
-  background: transparent;
-  font-family: var(--accent);
-  font-weight: 700;
-  font-size: 17px;
-  color: var(--ink-soft);
-  padding: 6px 18px;
-  cursor: pointer;
-  clip-path: var(--cut-pill);
-  transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease;
-  letter-spacing: 0.01em;
-}
-.reports-page .scope-toggle .scope-pill:hover {
-  color: var(--ink);
-}
-.reports-page .scope-toggle .scope-pill.is-active {
-  background: var(--ink);
-  color: var(--paper-light);
-  transform: rotate(0.6deg);
 }
 .reports-page .scope-note {
   font-family: var(--accent);
