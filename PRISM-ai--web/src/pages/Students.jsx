@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, Plus, Upload, X, User, Grid3X3, List, CheckCircle, XCircle, Eye, Edit3, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
+import { Search, Plus, Upload, X, User, Grid3X3, List, CheckCircle, XCircle, Eye, Edit3, Trash2, ArrowUp, ArrowDown, Copy, Link2, UserPlus } from 'lucide-react';
 import { classColors } from '../data/mockData';
 import { useToast } from '../components/Toast';
 import { useYear } from '../layouts/dashboardContexts';
@@ -26,7 +26,7 @@ function genderLabel(genderInitial) {
 
 export default function Students() {
   const toast = useToast();
-  const { profile } = useAuth();
+  const { profile, session } = useAuth();
   const isAdmin = profile?.role === 'admin';
   const isTeacher = profile?.role === 'teacher';
 
@@ -60,6 +60,20 @@ export default function Students() {
   const [formGender, setFormGender] = useState('male');
   const [formDob, setFormDob] = useState('');
   const [formPhotoUrl, setFormPhotoUrl] = useState('');
+  const [parentMode, setParentMode] = useState('none');
+  const [parentSearch, setParentSearch] = useState('');
+  const [parentResults, setParentResults] = useState([]);
+  const [parentSearchLoading, setParentSearchLoading] = useState(false);
+  const [selectedParent, setSelectedParent] = useState(null);
+  const [newParentName, setNewParentName] = useState('');
+  const [newParentEmail, setNewParentEmail] = useState('');
+  const [newParentPhone, setNewParentPhone] = useState('');
+  const [parentRelationship, setParentRelationship] = useState('guardian');
+  const [createdParentForLink, setCreatedParentForLink] = useState(null);
+  const [studentSavedForLink, setStudentSavedForLink] = useState(null);
+  const [parentLinkError, setParentLinkError] = useState('');
+  const [parentLinkComplete, setParentLinkComplete] = useState(false);
+  const [copyPasswordState, setCopyPasswordState] = useState('idle');
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -121,7 +135,7 @@ export default function Students() {
     let cancelled = false;
     supabase
       .from('parent_students')
-      .select('student_id, parent:profiles(full_name, phone)')
+      .select('student_id, parent_id, is_primary, relationship, parent:profiles(full_name, phone)')
       .in('student_id', ids)
       .order('is_primary', { ascending: false })
       .order('parent_id')
@@ -134,7 +148,14 @@ export default function Students() {
         }
         const map = new Map();
         for (const link of data || []) {
-          if (!map.has(link.student_id)) map.set(link.student_id, link.parent || null);
+          if (!map.has(link.student_id)) map.set(link.student_id, []);
+          map.get(link.student_id).push({
+            id: link.parent_id,
+            name: link.parent?.full_name || '',
+            phone: link.parent?.phone || '',
+            relationship: link.relationship || 'guardian',
+            isPrimary: Boolean(link.is_primary),
+          });
         }
         setParentsByStudent(map);
       });
@@ -185,6 +206,35 @@ export default function Students() {
   const formYearNumber = formYear === '' ? undefined : Number(formYear);
   const { classSections: formClassOptions } = useClassSections({ year: formYearNumber });
 
+  useEffect(() => {
+    const query = parentSearch.trim();
+    if (parentMode !== 'existing' || query.length < 2) {
+      setParentResults([]);
+      setParentSearchLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setParentSearchLoading(true);
+      try {
+        const token = session?.access_token;
+        const response = await fetch(`/api/admin/parents/search?q=${encodeURIComponent(query)}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const result = response.ok ? await response.json() : [];
+        if (!cancelled) setParentResults(Array.isArray(result) ? result : []);
+      } catch (error) {
+        if (!cancelled) {
+          console.warn('Students: parent lookup failed', error);
+          setParentResults([]);
+        }
+      } finally {
+        if (!cancelled) setParentSearchLoading(false);
+      }
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [parentMode, parentSearch, session?.access_token]);
+
   // Real class sections scoped to the active year filter: drives the Classes stat and the class filter.
   const filterYearNumber = filterYear === 'all' ? undefined : Number(filterYear);
   const { classSections: filterClassSections } = useClassSections({ year: filterYearNumber });
@@ -212,7 +262,8 @@ export default function Students() {
         if (m < 0 || (m === 0 && ref.getDate() < dob.getDate())) age--;
       }
     }
-    const parent = parentsByStudent.get(row.id) || null;
+    const parents = parentsByStudent.get(row.id) || [];
+    const parent = parents.find(item => item.isPrimary) || parents[0] || null;
     const rateStats = ratesByStudent.get(row.id) || null;
     // gender is nullable in students (migration 0001) — pass the DB value
     // through instead of guessing: only M* → 'M', F* → 'F', null stays null
@@ -234,8 +285,11 @@ export default function Students() {
       attendanceRate: rateStats ? rateStats.rate : null,
       attendanceStats: rateStats,
       faceRegistered: enrolledNames.has((row.full_name || '').toLowerCase().trim()),
-      parent: parent?.full_name || '',
+      parent: parent?.name || '',
       parentPhone: parent?.phone || '',
+      parentId: parent?.id || '',
+      parentCount: parents.length,
+      parentLinks: parents,
     };
   }), [dbStudents, enrolledNames, parentsByStudent, ratesByStudent]);
 
@@ -325,6 +379,20 @@ export default function Students() {
     setFormGender('male');
     setFormDob('');
     setFormPhotoUrl('');
+    setParentMode('none');
+    setParentSearch('');
+    setParentResults([]);
+    setParentSearchLoading(false);
+    setSelectedParent(null);
+    setNewParentName('');
+    setNewParentEmail('');
+    setNewParentPhone('');
+    setParentRelationship('guardian');
+    setCreatedParentForLink(null);
+    setStudentSavedForLink(null);
+    setParentLinkError('');
+    setParentLinkComplete(false);
+    setCopyPasswordState('idle');
     setErrors({});
     setSubmitting(false);
     setEditingStudentId(null);
@@ -366,17 +434,38 @@ export default function Students() {
     if (modalMode === 'add' && !formStudentNumber.trim()) next.studentNumber = 'Student number is required';
     if (!formYear) next.year = 'Year is required';
     if (!formClassSectionId) next.classSectionId = 'Class is required';
+    if (parentMode === 'existing' && !selectedParent?.id) next.parent = 'Select a parent account from the search results';
+    if (parentMode === 'create') {
+      if (!newParentName.trim()) next.parentName = 'Parent name is required';
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newParentEmail.trim())) next.parentEmail = 'Enter a valid parent email';
+    }
     return next;
   };
 
+  const getAdminHeaders = () => ({
+    'Content-Type': 'application/json',
+    ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+  });
+
   const handleSubmitStudent = async () => {
+    if (parentLinkComplete) {
+      setShowModal(false);
+      resetForm();
+      return;
+    }
     const next = validate();
     setErrors(next);
     if (Object.keys(next).length > 0) return;
+    if (!session?.access_token) {
+      toast('Your session expired. Sign in again before saving.', 'error');
+      return;
+    }
 
     setSubmitting(true);
+    setParentLinkError('');
     try {
-      if (modalMode === 'add') {
+      let studentId = modalMode === 'edit' ? editingStudentId : studentSavedForLink?.id;
+      if (!studentId) {
         const payload = {
           student_number: formStudentNumber.trim(),
           full_name: formName.trim(),
@@ -386,15 +475,16 @@ export default function Students() {
           dob: formDob || null,
           photo_url: formPhotoUrl.trim() || null,
         };
-        const { error: insertError } = await supabase.from('students').insert(payload);
+        const { data, error: insertError } = await supabase.from('students').insert(payload).select('id').single();
         if (insertError) {
           console.error('Students: insert failed', insertError);
           toast(insertError.message || 'Could not add student', 'error');
-          setSubmitting(false);
           return;
         }
-        toast(`Added ${payload.full_name}`, 'success');
-      } else {
+        studentId = data.id;
+        setStudentSavedForLink({ id: studentId, name: payload.full_name });
+        refresh();
+      } else if (modalMode === 'edit') {
         const payload = {
           full_name: formName.trim(),
           year_num: Number(formYear),
@@ -403,26 +493,78 @@ export default function Students() {
           dob: formDob || null,
           photo_url: formPhotoUrl.trim() || null,
         };
-        const { error: updateError } = await supabase
-          .from('students')
-          .update(payload)
-          .eq('id', editingStudentId);
+        const { error: updateError } = await supabase.from('students').update(payload).eq('id', studentId);
         if (updateError) {
           console.error('Students: update failed', updateError);
           toast(updateError.message || 'Could not save changes', 'error');
-          setSubmitting(false);
           return;
         }
-        toast('Student updated', 'success');
+        refresh();
       }
 
-      setShowModal(false);
-      resetForm();
+      if (parentMode === 'none') {
+        toast(modalMode === 'edit' ? 'Student updated' : `Added ${formName.trim()}`, 'success');
+        setShowModal(false);
+        resetForm();
+        return;
+      }
+
+      let parentAccount = parentMode === 'existing' ? selectedParent : createdParentForLink;
+      if (parentMode === 'create' && !parentAccount?.id) {
+        const response = await fetch('/api/admin/users', {
+          method: 'POST',
+          headers: getAdminHeaders(),
+          body: JSON.stringify({
+            email: newParentEmail.trim(), full_name: newParentName.trim(), role: 'parent',
+            ...(newParentPhone.trim() ? { phone: newParentPhone.trim() } : {}),
+          }),
+        });
+        const created = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          setParentLinkError(response.status === 409
+            ? 'An account already uses this email. Choose Link Existing Parent and search for that account.'
+            : created.error || 'Could not create the parent account. The student record is saved; correct the details and retry.');
+          return;
+        }
+        if (!created.id) {
+          setParentLinkError('Parent account was created without a usable account ID. Search for the email before retrying.');
+          return;
+        }
+        parentAccount = { id: created.id, email: created.email, full_name: created.full_name, phone: newParentPhone.trim(), temporary_password: created.temporary_password || null };
+        setCreatedParentForLink(parentAccount);
+        setParentMode('existing');
+        setSelectedParent(parentAccount);
+        setParentSearch(parentAccount.full_name || parentAccount.email);
+      }
+
+      const linkResponse = await fetch(`/api/admin/students/${encodeURIComponent(studentId)}/parents`, {
+        method: 'POST',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({ parent_id: parentAccount.id, relationship: parentRelationship }),
+      });
+      if (!linkResponse.ok) {
+        const detail = await linkResponse.json().catch(() => ({}));
+        setParentLinkError(`Student is saved. Parent linking failed; retry without creating another student. ${detail.error || `Request failed (${linkResponse.status})`}`);
+        return;
+      }
+      setParentLinkComplete(true);
       refresh();
+      toast('Student and parent link saved', 'success');
     } catch (err) {
-      console.error('Students: submit failed', err);
-      toast('Something went wrong. Please try again.', 'error');
+      console.error('Students: registration submit failed', err);
+      setParentLinkError(`Student details are saved if creation already completed. You can retry parent linking without adding another student. ${err.message || ''}`);
+    } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCopyTemporaryPassword = async () => {
+    if (!createdParentForLink?.temporary_password) return;
+    try {
+      await navigator.clipboard.writeText(createdParentForLink.temporary_password);
+      setCopyPasswordState('copied');
+    } catch {
+      setCopyPasswordState('failed');
     }
   };
 
@@ -732,16 +874,36 @@ export default function Students() {
       {showModal && isAdmin && (
         <div className="modal-overlay" onClick={handleCloseModal}>
           <div className="modal" onClick={e => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2>{modalMode === 'edit' ? 'Edit Student' : 'Add New Student'}</h2>
-              <button className="modal-close-btn" onClick={handleCloseModal} disabled={submitting}><X size={20} /></button>
-            </div>
+          <div className="modal-header">
+            <h2>{modalMode === 'edit' ? 'Edit Student' : 'Add New Student'}</h2>
+            <button className="modal-close-btn" onClick={handleCloseModal} disabled={submitting}><X size={20} /></button>
+          </div>
 
+          {parentLinkComplete ? (
+            <div className="student-parent-complete" role="status">
+              <CheckCircle size={28} />
+              <h3>{modalMode === 'edit' ? 'Student updated' : 'Student registered'}</h3>
+              <p>{formName.trim()} is assigned to Year {formYear} {formClassOptions.find(section => section.id === formClassSectionId)?.name || ''}.</p>
+              {createdParentForLink?.temporary_password && (
+                <div className="student-parent-credentials">
+                  <strong>Parent sign-in details — save these before closing</strong>
+                  <span>{createdParentForLink.email}</span>
+                  <code>{createdParentForLink.temporary_password}</code>
+                  <button type="button" className="btn btn-outline" onClick={handleCopyTemporaryPassword}>
+                    <Copy size={14} /> {copyPasswordState === 'copied' ? 'Copied' : copyPasswordState === 'failed' ? 'Copy unavailable' : 'Copy temporary password'}
+                  </button>
+                  <small>Share this password privately with the parent. They can sign in and change it.</small>
+                </div>
+              )}
+              <button type="button" className="btn btn-primary" onClick={handleCloseModal}>Done</button>
+            </div>
+          ) : (
+          <>
             {modalMode === 'add' && (
               <div className="face-upload">
                 <Upload size={32} />
-                <p>Upload or capture face photo</p>
-                <small>Enroll faces via Admin Panel → Face Registration</small>
+                <p>Student details are separate from face enrollment</p>
+                <small>Add the student and class first. Face enrollment is optional and can be done later after parent consent.</small>
               </div>
             )}
 
@@ -837,14 +999,151 @@ export default function Students() {
               />
             </div>
 
+            {studentSavedForLink && (
+              <div className="student-parent-saved-note" role="status">
+                <CheckCircle size={16} /> Student record saved. Parent linking can be retried without creating a duplicate student.
+              </div>
+            )}
+
+            {modalMode === 'edit' && (() => {
+              const links = parentsByStudent.get(editingStudentId) || [];
+              return links.length > 0 ? (
+                <div className="student-parent-current">
+                  <strong>Linked parent{links.length === 1 ? '' : 's'}</strong>
+                  <div className="student-parent-current-list">
+                    {links.map(parent => (
+                      <span key={parent.id}>
+                        <strong>{parent.name || 'Parent'}</strong>
+                        <small>{parent.relationship}{parent.isPrimary ? ' · Primary contact' : ''}{parent.phone ? ` · ${parent.phone}` : ''}</small>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null;
+            })()}
+
+            <section className="student-parent-panel" aria-labelledby="student-parent-heading">
+              <div className="student-parent-heading">
+                <div>
+                  <h3 id="student-parent-heading">Parent / guardian</h3>
+                  <p>Optional during registration. You can link a parent now or do it later.</p>
+                </div>
+                <Link2 size={18} aria-hidden="true" />
+              </div>
+              <div className="form-group">
+                <label htmlFor="student-parent-mode">Parent account</label>
+                <select
+                  id="student-parent-mode"
+                  value={parentMode}
+                  disabled={submitting || Boolean(createdParentForLink)}
+                  onChange={event => {
+                    setParentMode(event.target.value);
+                    setSelectedParent(null);
+                    setParentSearch('');
+                    setNewParentName('');
+                    setNewParentEmail('');
+                    setNewParentPhone('');
+                    setErrors(previous => ({ ...previous, parent: '', parentName: '', parentEmail: '' }));
+                    setParentLinkError('');
+                  }}
+                >
+                  <option value="none">Link later</option>
+                  <option value="existing">Link existing parent</option>
+                  <option value="create">Create parent account</option>
+                </select>
+              </div>
+
+              {parentMode === 'existing' && !createdParentForLink && (
+                <div className="form-group">
+                  <label htmlFor="parent-account-search">Find parent by name or email</label>
+                  <input
+                    id="parent-account-search"
+                    type="search"
+                    value={parentSearch}
+                    placeholder="Type at least 2 characters"
+                    onChange={event => { setParentSearch(event.target.value); setSelectedParent(null); setErrors(previous => ({ ...previous, parent: '' })); }}
+                    disabled={submitting}
+                  />
+                  {parentSearchLoading && <small>Searching parent accounts…</small>}
+                  {!parentSearchLoading && parentSearch.trim().length >= 2 && parentResults.length === 0 && (
+                    <small>No matching parent account. Create one if needed.</small>
+                  )}
+                  {parentResults.length > 0 && (
+                    <div className="student-parent-results" role="listbox" aria-label="Parent accounts">
+                      {parentResults.map(parent => (
+                        <button
+                          type="button"
+                          key={parent.id}
+                          role="option"
+                          aria-selected={selectedParent?.id === parent.id}
+                          className={`student-parent-result ${selectedParent?.id === parent.id ? 'is-selected' : ''}`}
+                          onClick={() => { setSelectedParent(parent); setParentSearch(parent.full_name); }}
+                        >
+                          <span>{parent.full_name}</span>
+                          <small>{parent.email}{parent.phone ? ` · ${parent.phone}` : ''}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {selectedParent && <p className="student-parent-selected"><CheckCircle size={15} /> Selected: {selectedParent.full_name} ({selectedParent.email})</p>}
+                  {errors.parent && <span className="field-error">{errors.parent}</span>}
+                </div>
+              )}
+
+              {parentMode === 'create' && !createdParentForLink && (
+                <>
+                  <div className="form-row-2">
+                    <div className="form-group">
+                      <label htmlFor="new-parent-name">Parent / guardian name</label>
+                      <input id="new-parent-name" value={newParentName} onChange={event => setNewParentName(event.target.value)} placeholder="Full name" disabled={submitting} />
+                      {errors.parentName && <span className="field-error">{errors.parentName}</span>}
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="new-parent-email">Email for sign-in</label>
+                      <input id="new-parent-email" type="email" autoComplete="email" value={newParentEmail} onChange={event => setNewParentEmail(event.target.value)} placeholder="parent@example.com" disabled={submitting} />
+                      {errors.parentEmail && <span className="field-error">{errors.parentEmail}</span>}
+                    </div>
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="new-parent-phone">Phone <span className="user-form-hint">(optional)</span></label>
+                    <input id="new-parent-phone" type="tel" autoComplete="tel" value={newParentPhone} onChange={event => setNewParentPhone(event.target.value)} placeholder="Phone number" disabled={submitting} />
+                  </div>
+                </>
+              )}
+
+              {parentMode !== 'none' && (
+                <div className="form-group">
+                  <label htmlFor="parent-relationship">Relationship to student</label>
+                  <select id="parent-relationship" value={parentRelationship} onChange={event => setParentRelationship(event.target.value)} disabled={submitting}>
+                    <option value="mother">Mother</option>
+                    <option value="father">Father</option>
+                    <option value="guardian">Guardian</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+              )}
+
+              {createdParentForLink && !parentLinkComplete && (
+                <div className="student-parent-credentials" role="status">
+                  <UserPlus size={17} />
+                  <strong>Parent account created: {createdParentForLink.email}</strong>
+                  {createdParentForLink.temporary_password && <><code>{createdParentForLink.temporary_password}</code><button type="button" className="btn btn-outline btn-sm" onClick={handleCopyTemporaryPassword}><Copy size={14} /> {copyPasswordState === 'copied' ? 'Copied' : 'Copy password'}</button></>}
+                  <small>Account will be linked when you save. If linking fails, retry uses this account and does not create another.</small>
+                </div>
+              )}
+              {parentLinkError && <p className="student-parent-error" role="alert">{parentLinkError}</p>}
+            </section>
+
             <div className="modal-footer">
               <button className="btn btn-outline" onClick={handleCloseModal} disabled={submitting}>Cancel</button>
               <button className="btn btn-primary" onClick={handleSubmitStudent} disabled={submitting}>
                 {submitting
-                  ? (modalMode === 'edit' ? 'Saving...' : 'Adding...')
-                  : (modalMode === 'edit' ? 'Save Changes' : 'Add Student')}
+                  ? 'Saving...'
+                  : (studentSavedForLink && parentMode !== 'none' ? 'Retry Parent Link' : modalMode === 'edit' ? 'Save Changes' : 'Register Student')}
               </button>
             </div>
+          </>
+          )}
           </div>
         </div>
       )}

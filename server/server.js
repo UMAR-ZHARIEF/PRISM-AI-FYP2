@@ -1530,6 +1530,92 @@ app.get('/api/engagement/trends', requireStaff, async (req, res) => {
 // the caller to be authenticated AND hold role==='admin'. Every successful
 // mutation appends an entry to audit_logs (fire-and-forget).
 
+// GET /api/admin/parents/search?q=... — minimal parent-account picker payload.
+// Email addresses are read from Auth Admin; profiles intentionally do not
+// contain them. Require an explicit two-character query to avoid exposing the
+// full parent directory to clients that do not need it.
+app.get('/api/admin/parents/search', requireAdmin, async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  if (query.length < 2) return res.json([]);
+  try {
+    const { data: parents, error: profileError } = await supabase
+      .from('profiles')
+      .select('id, full_name, phone')
+      .eq('role', 'parent');
+    if (profileError) return res.status(500).json({ error: 'Could not search parent accounts' });
+    const parentById = new Map((parents || []).map(parent => [parent.id, parent]));
+    const matches = [];
+    let page = 1;
+    const perPage = 1000;
+    while (true) {
+      const { data, error } = await supabase.auth.admin.listUsers({ page, perPage });
+      if (error) return res.status(500).json({ error: 'Could not search parent accounts' });
+      for (const user of data.users) {
+        const profile = parentById.get(user.id);
+        if (!profile) continue;
+        const email = user.email || '';
+        const name = profile.full_name || '';
+        if (`${name} ${email}`.toLowerCase().includes(query)) {
+          matches.push({ id: user.id, full_name: name, email, phone: profile.phone || '' });
+        }
+      }
+      if (matches.length >= 20 || data.users.length < perPage || page >= 50) break;
+      page += 1;
+    }
+    return res.json(matches.slice(0, 20));
+  } catch (e) {
+    console.error('[admin/parents/search] failed:', e);
+    return res.status(500).json({ error: 'Could not search parent accounts' });
+  }
+});
+
+// POST /api/admin/students/:studentId/parents — attach an existing parent to
+// a student, idempotently. Admin authorization and audit logging stay on the
+// backend; the unique pair prevents duplicate guardian links on retries.
+app.post('/api/admin/students/:studentId/parents', requireAdmin, async (req, res) => {
+  const studentId = req.params.studentId;
+  const { parent_id: parentId, relationship } = req.body || {};
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const allowedRelationships = ['mother', 'father', 'guardian', 'other'];
+  if (!UUID_RE.test(studentId) || !UUID_RE.test(parentId || '')) {
+    return res.status(400).json({ error: 'Valid student and parent IDs are required' });
+  }
+  if (!allowedRelationships.includes(relationship)) {
+    return res.status(400).json({ error: 'Select a valid parent relationship' });
+  }
+  try {
+    const [{ data: student, error: studentError }, { data: parent, error: parentError }] = await Promise.all([
+      supabase.from('students').select('id, full_name').eq('id', studentId).maybeSingle(),
+      supabase.from('profiles').select('id, role, full_name').eq('id', parentId).maybeSingle(),
+    ]);
+    if (studentError || parentError) return res.status(500).json({ error: 'Could not verify the student and parent accounts' });
+    if (!student) return res.status(404).json({ error: 'Student not found' });
+    if (!parent || parent.role !== 'parent') return res.status(400).json({ error: 'Selected account is not a parent' });
+
+    const { data: existing, error: existingError } = await supabase
+      .from('parent_students').select('parent_id, is_primary')
+      .eq('student_id', studentId);
+    if (existingError) return res.status(500).json({ error: 'Could not check existing parent links' });
+    const current = (existing || []).find(link => link.parent_id === parentId);
+    const { error: linkError } = await supabase.from('parent_students').upsert({
+      parent_id: parentId,
+      student_id: studentId,
+      relationship,
+      is_primary: current ? current.is_primary : (existing || []).length === 0,
+    }, { onConflict: 'parent_id,student_id' });
+    if (linkError) return res.status(500).json({ error: 'Parent account was not linked. Retry safely without recreating it.' });
+
+    logAudit(req.actor.id, 'student.parent_link', studentId, {
+      student_name: student.full_name, parent_id: parentId, relationship,
+      already_linked: Boolean(current),
+    });
+    return res.json({ success: true, parent_id: parentId, student_id: studentId, already_linked: Boolean(current) });
+  } catch (error) {
+    console.error('[admin/students parent link] failed:', error);
+    return res.status(500).json({ error: 'Could not link the parent account' });
+  }
+});
+
 // POST /api/admin/users — create a new user directly (defect S1).
 // Body: { email, full_name, role, phone?, password? }
 // The old inviteUserByEmail flow failed for every address because no SMTP is

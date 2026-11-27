@@ -636,3 +636,59 @@
   outline: 2px solid var(--blue);
   outline-offset: 3px;
 }
+
+.student-parent-panel {
+  margin-top: 8px;
+  padding: 18px;
+  border: 1px solid rgba(31, 26, 18, 0.18);
+  border-radius: 10px;
+  background: rgba(241, 228, 200, 0.42);
+}
+.student-parent-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  color: var(--ink-soft);
+}
+.student-parent-heading h3 { margin: 0 0 4px; color: var(--ink); font: 700 18px/1.35 var(--display); }
+.student-parent-heading p { margin: 0; color: var(--ink-soft); font: 15px/1.45 var(--body); }
+.student-parent-results { display: grid; gap: 6px; margin-top: 8px; max-height: 180px; overflow: auto; }
+.student-parent-result {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid rgba(31, 26, 18, 0.18);
+  border-radius: 7px;
+  background: var(--paper-light);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.student-parent-result:hover, .student-parent-result.is-selected { border-color: var(--blue); background: rgba(47, 117, 201, 0.08); }
+.student-parent-result span { font: 600 15px/1.35 var(--body); }
+.student-parent-result small { color: var(--ink-soft); font: 11px/1.4 var(--mono); overflow-wrap: anywhere; }
+.student-parent-selected, .student-parent-saved-note { display: flex; align-items: center; gap: 7px; margin: 9px 0 0; color: #326d42; font: 14px/1.45 var(--body); }
+.student-parent-current { display: grid; gap: 8px; margin: 0 0 14px; padding: 12px; border: 1px solid rgba(31, 26, 18, 0.14); border-radius: 8px; background: var(--paper-light); }
+.student-parent-current > strong { color: var(--ink); font: 600 11px/1.4 var(--mono); text-transform: uppercase; letter-spacing: 0.04em; }
+.student-parent-current-list { display: grid; gap: 8px; }
+.student-parent-current-list > span { display: grid; gap: 2px; }
+.student-parent-current-list strong { color: var(--ink); font: 600 15px/1.4 var(--body); }
+.student-parent-current-list small { color: var(--ink-soft); font: 12px/1.4 var(--body); text-transform: capitalize; }
+.student-parent-credentials { display: grid; gap: 8px; margin-top: 12px; padding: 14px; border: 1px solid rgba(47, 117, 201, 0.35); border-radius: 8px; background: rgba(47, 117, 201, 0.07); color: var(--ink); }
+.student-parent-credentials > svg { color: var(--blue); }
+.student-parent-credentials strong { font: 600 14px/1.5 var(--body); }
+.student-parent-credentials span, .student-parent-credentials code { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+.student-parent-credentials small { color: var(--ink-soft); font: 13px/1.45 var(--body); }
+.student-parent-error { margin: 10px 0 0; padding: 10px 12px; border-left: 3px solid var(--red); border-radius: 4px; background: rgba(224, 74, 63, 0.08); color: #81271f; font: 14px/1.45 var(--body); overflow-wrap: anywhere; }
+.student-parent-complete { display: grid; justify-items: start; gap: 12px; padding: 12px 0; }
+.student-parent-complete > svg { color: #326d42; }
+.student-parent-complete h3 { margin: 0; font: 700 24px/1.25 var(--display); color: var(--ink); }
+.student-parent-complete > p { margin: 0; color: var(--ink-soft); font: 16px/1.5 var(--body); }
+.form-row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 600px) {
+  .student-parent-panel { padding: 14px; }
+  .form-row-2 { grid-template-columns: 1fr; gap: 0; }
+}
