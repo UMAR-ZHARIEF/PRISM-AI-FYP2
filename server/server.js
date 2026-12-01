@@ -1130,8 +1130,15 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
         const isoDate = localDateStr(now);                         // YYYY-MM-DD (local)
         const arrivalTime = now.toTimeString().slice(0, 8);        // HH:MM:SS
 
-        // 7) Upsert into attendance_records (unique on student_id,date)
-        const { error: upsertErr } = await supabase
+        // 7) Insert into attendance_records (unique on student_id,date),
+        //    first record of the day wins: ON CONFLICT DO NOTHING. A row
+        //    that already exists is either a teacher's manual mark (e.g.
+        //    'absent' for an MC) or an earlier AI check-in, and a later
+        //    sighting must overwrite neither, including after a server
+        //    restart has emptied presentToday. Teachers can still change
+        //    the record by hand. .select() returns only the inserted row,
+        //    so an empty result means "already recorded".
+        const { data: inserted, error: upsertErr } = await supabase
           .from('attendance_records')
           .upsert({
             student_id: student.id,
@@ -1141,11 +1148,19 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
             marked_by: null, // AI-driven, no human authenticator
             marked_at: now.toISOString(),
             notes: `AI detection from ${realClassLabel}`,
-          }, { onConflict: 'student_id,date' });
+          }, { onConflict: 'student_id,date', ignoreDuplicates: true })
+          .select('id');
 
         if (upsertErr) {
-          console.error(`[Supabase] Upsert failed for ${bareName}:`, upsertErr.message);
+          console.error(`[Supabase] Insert failed for ${bareName}:`, upsertErr.message);
           continue; // skip fanout if the underlying record didn't land
+        }
+        if (!inserted || inserted.length === 0) {
+          // Keep the existing record and do not notify: telling a parent
+          // their child was "marked late" when the record still says what
+          // the teacher entered would be wrong.
+          console.log(`[Supabase] ${bareName} already has a record for ${isoDate}; kept it`);
+          continue;
         }
         console.log(`[Supabase] ✓ ${bareName} marked ${status} at ${arrivalTime}`);
 
