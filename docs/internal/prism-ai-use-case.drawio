@@ -1,0 +1,131 @@
+<mxfile host="app.diagrams.net" modified="2026-11-27T10:00:00.000Z" agent="OpenCode" version="24.7.17" type="device">
+  <diagram id="prism-ai-use-cases" name="PRISM-AI Use Case Diagram">
+    <mxGraphModel dx="1280" dy="950" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1280" pageHeight="950" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="boundary" value="PRISM-AI System" style="rounded=0;whiteSpace=wrap;html=1;verticalAlign=top;spacingTop=12;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="250" y="40" width="700" height="850" as="geometry" />
+        </mxCell>
+
+        <mxCell id="actor-admin" value="Administrator" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;" vertex="1" parent="1">
+          <mxGeometry x="70" y="180" width="60" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="actor-teacher" value="Teacher" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;" vertex="1" parent="1">
+          <mxGeometry x="70" y="500" width="60" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="actor-parent" value="Parent / Guardian" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;" vertex="1" parent="1">
+          <mxGeometry x="1050" y="250" width="60" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="actor-ai" value="AI Service" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;" vertex="1" parent="1">
+          <mxGeometry x="1050" y="600" width="60" height="100" as="geometry" />
+        </mxCell>
+
+        <mxCell id="uc-login" value="Sign in / Sign out" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="270" y="35" width="160" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-register" value="Register student" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="35" y="125" width="175" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-link-parent" value="Link parent to student&lt;br&gt;(optional)" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="35" y="205" width="185" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-manage-users" value="Manage user accounts" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="35" y="290" width="185" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-enroll" value="Enroll student face" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="35" y="375" width="185" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-consent-check" value="Check biometric consent" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="255" y="375" width="190" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-ai-controls" value="Start / stop AI service" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="255" y="125" width="190" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-audit-models" value="Review audit log / model registry" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="255" y="205" width="190" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-events" value="Manage school events" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="255" y="290" width="190" height="55" as="geometry" />
+        </mxCell>
+
+        <mxCell id="uc-view-students" value="View assigned students" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="35" y="485" width="185" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-manual-attendance" value="Mark / correct attendance manually" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="35" y="565" width="185" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-reports" value="View / export attendance reports" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="35" y="645" width="190" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-student-profile-notes" value="View student profile / notes" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="255" y="485" width="190" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-compare-classes" value="Compare assigned classes" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="255" y="565" width="190" height="55" as="geometry" />
+        </mxCell>
+
+        <mxCell id="uc-view-child" value="View linked child's attendance" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="145" width="190" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-notifications" value="View notifications" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="235" width="190" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-manage-consent" value="Grant / withdraw biometric consent" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="320" width="190" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-progress" value="View attendance trends" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="395" width="190" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-capture-camera" value="Capture camera feed" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="455" width="190" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-recognize" value="Recognize student" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="520" width="190" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-auto-attendance" value="Record attendance automatically" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="585" width="190" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-send-notifications" value="Send attendance notifications" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="655" width="190" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="uc-engagement-risk" value="Analyze engagement / risk&lt;br&gt;(phase status to reconcile)" style="ellipse;whiteSpace=wrap;html=1;aspect=fixed;" vertex="1" parent="boundary">
+          <mxGeometry x="485" y="720" width="190" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="note-active-roles" value="Active roles in current app: Administrator, Teacher, Parent. Assistant role appears in SRS but is de-scoped in migration 0006." style="shape=note;whiteSpace=wrap;html=1;size=15;" vertex="1" parent="boundary">
+          <mxGeometry x="30" y="735" width="410" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="edge-admin-login" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-login"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-admin-register" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-register"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-admin-link" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-link-parent"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-admin-users" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-manage-users"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-admin-enroll" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-enroll"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-admin-reports" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-reports"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-admin-ai-controls" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-ai-controls"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-admin-audit" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-audit-models"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-admin-events" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-admin" target="uc-events"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-teacher-login" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-teacher" target="uc-login"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-teacher-view" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-teacher" target="uc-view-students"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-teacher-manual" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-teacher" target="uc-manual-attendance"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-teacher-reports" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-teacher" target="uc-reports"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-teacher-notifications" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-teacher" target="uc-notifications"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-teacher-profile-notes" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-teacher" target="uc-student-profile-notes"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-teacher-compare" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-teacher" target="uc-compare-classes"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-parent-login" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-parent" target="uc-login"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-parent-child" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-parent" target="uc-view-child"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-parent-notifications" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-parent" target="uc-notifications"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-parent-consent" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-parent" target="uc-manage-consent"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-parent-progress" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-parent" target="uc-progress"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-ai-capture" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-ai" target="uc-capture-camera"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-ai-recognize" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-ai" target="uc-recognize"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-ai-attendance" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-ai" target="uc-auto-attendance"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-ai-notifications" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-ai" target="uc-send-notifications"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-ai-engagement" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=none;startArrow=none;" edge="1" parent="1" source="actor-ai" target="uc-engagement-risk"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-recognition-attendance" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;dashPattern=8 4;endArrow=open;endFill=0;" edge="1" parent="boundary" source="uc-recognize" target="uc-auto-attendance"><mxGeometry relative="1" as="geometry" /></mxCell>
+        <mxCell id="edge-enroll-consent" value="&lt;&lt;include&gt;&gt;" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;dashPattern=8 4;endArrow=open;endFill=0;" edge="1" parent="boundary" source="uc-enroll" target="uc-consent-check"><mxGeometry relative="1" as="geometry" /></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

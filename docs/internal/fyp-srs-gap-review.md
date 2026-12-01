@@ -9,6 +9,7 @@ Reviewed against `PRISM-AI_FYP1_SRS.docx` (Version 4.0) and current repository c
 | REQ-01–07a: authentication, roles, and RLS | Admin and teacher sign-in worked. Teacher saw assigned-class students only. Parent database reads returned linked children only. |
 | REQ-22, REQ-28, REQ-30: student record and parent links | Browser tests passed for no parent, new parent, and existing parent. Test records remained in isolated project `iwwhgbyivektupgqsrww`. |
 | REQ-18–21: manual attendance | Teacher submitted Year 1 Bestari attendance: Student Four present; Students One, Two, and Three absent. Database rows, audit entries, and linked-recipient notifications were confirmed. |
+| REQ-15: teacher report export | CSV and PDF exported for the test attendance period; both contained the four expected Bestari rows. |
 | REQ-66: parent data isolation | Parent one saw Students One and Two only. Parent two’s portal showed Student Four only. Direct RLS requests hid unlinked students. |
 | REQ-67: parent notifications | Parent-scoped notification query returned Student Four’s present notification and no other students’ attendance notifications. |
 | REQ-L1, REQ-L5: policy versions and gate | Test database had privacy 1.0.0 effective after 1.1.0. Corrected ordering; the acceptance RPC then passed for the already-accepted admin. An unaccepted parent saw the policy dialog without protected portal content after the `LegalGate.jsx` change. |
@@ -16,7 +17,7 @@ Reviewed against `PRISM-AI_FYP1_SRS.docx` (Version 4.0) and current repository c
 
 ## Not yet verified end to end
 
-- REQ-08–21: live/Realtime attendance, override precedence, and repeat-mark behavior. One manual attendance and notification path passed; camera-generated attendance remains untested.
+- REQ-08–21: live/Realtime updates, override precedence, and repeat-mark behavior. Manual attendance, audit entries, linked-recipient notifications, and one CSV/PDF report passed; camera-generated attendance remains untested.
 - REQ-23–29 and REQ-L3–L4: face enrollment, biometric consent gate, consent grant/refusal, and revocation.
 - REQ-31–43: full admin user operations, AI controls, audit view, school reports, and announcements.
 - REQ-44–56: camera capture through recognition, attendance persistence, and notification flow. Camera hardware has not arrived.
@@ -30,6 +31,7 @@ Reviewed against `PRISM-AI_FYP1_SRS.docx` (Version 4.0) and current repository c
 3. Two copies of the Version 4.0 DOCX are byte-identical. Keep one authoritative copy and identify the other as duplicate during document cleanup.
 4. `ai-service/PRISM_AI_SRS_v3_FINAL.docx` is older and conflicts with Version 4.0: it specifies 128-dimensional embeddings and pgvector, while the current design uses 512-dimensional embeddings stored locally. Mark Version 3 superseded or archive it.
 5. Complete traceability from every FYP1 requirement to an implementation location and a test case/result. The matrix above records only checks completed in this review.
+6. Version 4.0 describes an assistant user role, but the current server accepts only admin, teacher, and parent; align role requirements and the use-case diagram with active roles.
 
 ## Test data and safety notes
 
