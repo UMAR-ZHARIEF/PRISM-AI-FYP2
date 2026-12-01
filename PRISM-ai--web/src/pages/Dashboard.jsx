@@ -351,11 +351,11 @@ export default function Dashboard() {
   }, [classSections]);
 
   // Biometric enrolment status & coverage rate
-  const { enrolledNames, enrolled: enrolledList, loading: enrollmentLoading, error: enrollmentError } = useEnrolledFaces();
+  const { isEnrolled, enrolled: enrolledList, loading: enrollmentLoading, error: enrollmentError } = useEnrolledFaces();
   const enrolledStudentsCount = useMemo(() => {
     if (!scopedStudents || scopedStudents.length === 0) return enrolledList?.length || 0;
-    return scopedStudents.filter(s => enrolledNames.has((s.full_name || '').toLowerCase().trim())).length;
-  }, [scopedStudents, enrolledNames, enrolledList]);
+    return scopedStudents.filter(s => isEnrolled(s)).length;
+  }, [scopedStudents, isEnrolled, enrolledList]);
 
   const unenrolledCount = Math.max(0, (scopedStudents?.length || 0) - enrolledStudentsCount);
   const biometricCoverageRate = scopedStudents?.length > 0

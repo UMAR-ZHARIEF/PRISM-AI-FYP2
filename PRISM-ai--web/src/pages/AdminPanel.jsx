@@ -124,7 +124,7 @@ export default function AdminPanel() {
   // The shared hook polls every 30s so freshly enrolled students appear
   // without a manual reload; we also refetch immediately after a successful
   // enrollment via refreshEnrolledFaces().
-  const { enrolledNames: enrolledFaces, refresh: refreshEnrolledFaces } = useEnrolledFaces();
+  const { isEnrolled, refresh: refreshEnrolledFaces } = useEnrolledFaces();
 
   // --- Supabase-backed data ---
   const profilesArgs = roleFilter === 'all' ? {} : { role: roleFilter };
@@ -218,18 +218,14 @@ export default function AdminPanel() {
   }, [tab, isAdmin, procRefreshTick, session?.access_token]);
 
   // Derived from /api/ai/enrolled (which reads enrolled_students.json on the
-  // server). Maps student.id → true if their full_name (lowercased) appears
-  // in the enrolled set, false otherwise. Edge case: two students sharing a
-  // name would both flip to registered if one is enrolled — acceptable at
-  // FYP scale, and the camera AI has the same limitation.
+  // server). Maps student.id → true if that student has an enrolled face,
+  // matched by UUID (name only for legacy unlinked entries), so namesakes
+  // are reported independently.
   const faceStatus = useMemo(() => {
     const map = {};
-    studentList.forEach(s => {
-      const key = (s.full_name || '').toLowerCase().trim();
-      map[s.id] = key ? enrolledFaces.has(key) : false;
-    });
+    studentList.forEach(s => { map[s.id] = isEnrolled(s); });
     return map;
-  }, [studentList, enrolledFaces]);
+  }, [studentList, isEnrolled]);
 
   // Biometric consent map: studentId → 'granted' | 'refused' | 'pending'
   // PDPA s.40 requires explicit parental consent before face data can be processed.
@@ -609,7 +605,7 @@ export default function AdminPanel() {
     );
     if (!ok) return;
     try {
-      const res = await fetch(`/api/ai/enrolled/${encodeURIComponent(student.full_name)}`, {
+      const res = await fetch(`/api/ai/enrolled/${encodeURIComponent(student.full_name)}?student_uuid=${encodeURIComponent(student.id)}`, {
         method: 'DELETE',
         headers: apiHeaders(),
       });

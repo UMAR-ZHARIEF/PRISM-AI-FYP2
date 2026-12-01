@@ -135,6 +135,15 @@ let liveData = {
 // Track which students have been marked present today (prevent duplicates)
 const presentToday = new Set();
 
+// Identity key for one detection. UUID-linked enrollments (#18) are keyed on
+// the Supabase student id so two children who share a name are tracked
+// separately; legacy name-only entries fall back to the normalised name.
+function detectionKey(det) {
+  const uuid = String(det.student_uuid || '').trim();
+  if (uuid) return `uuid:${uuid}`;
+  return `name:${String(det.student_name || '').trim().toLowerCase()}`;
+}
+
 // The local calendar day the in-memory store currently reflects. Without a
 // rollover, a server left running past midnight still has yesterday's names
 // in presentToday, so every day-2 detection gets skipped as a "duplicate".
@@ -946,7 +955,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
   const freshDetections = [];
 
   for (const det of detections) {
-    const studentKey = det.student_name;
+    const studentKey = detectionKey(det);
 
     // Synthetic engagement-only rows (engagement_only: true, emitted by
     // the Python edge's 60-second absence rule) are NOT real camera
@@ -987,6 +996,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
       timeOut: '-',
       similarity: det.similarity_score,
       studentUuid: det.student_uuid || null, // set by UUID-based enrollments (#18)
+      detKey: studentKey, // identity used to patch this row after DB resolution
     });
 
     console.log(`[✓] ${det.student_name} → ${status.toUpperCase()} at ${timeIn} (similarity: ${det.similarity_score})`);
@@ -1098,8 +1108,10 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
 
         // 4) Patch the in-memory row the Camera renders with the real
         //     year + class name (it was pushed with nulls above). Match on
-        //     the raw detection name — that is what the row was created with.
-        const memRow = liveData.attendanceToday.find((r) => r.name === det.student_name);
+        //     the detection identity (UUID when present, else name) so a
+        //     namesake's row is never patched with the wrong class.
+        const memKey = detectionKey(det);
+        const memRow = liveData.attendanceToday.find((r) => r.detKey === memKey);
         if (memRow) {
           memRow.year = student.year_num ?? null;
           memRow.class = student.class_section?.name || null;
@@ -1939,7 +1951,8 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
 });
 
 // GET /api/ai/enrolled — list face-enrollment status (read from enrolled_students.json)
-// Returns: { enrolled: [{ name, class, enrolled_at }, ...] }
+// Returns: { enrolled: [{ name, class, enrolled_at, student_uuid }, ...] }
+// student_uuid is null for legacy name-only entries.
 // Staff-only (admin/teacher): biometric enrollment status should
 // not be world-readable now that the frontend hooks send the JWT anyway.
 app.get('/api/ai/enrolled', requireStaff, (req, res) => {
@@ -1955,6 +1968,7 @@ app.get('/api/ai/enrolled', requireStaff, (req, res) => {
       name: s.name,
       class: s.class,
       enrolled_at: s.enrolled_at,
+      student_uuid: s.student_uuid || null,
     }));
     res.json({ enrolled });
   } catch (e) {
@@ -1964,29 +1978,44 @@ app.get('/api/ai/enrolled', requireStaff, (req, res) => {
 });
 
 // DELETE /api/ai/enrolled/:name — remove one student's face embedding.
-// Admin-only: this deletes biometric data. enrolled_students.json is keyed
-// by name until enrollment moves to student UUIDs, so the (URL-encoded)
-// name is the identifier here. A running AI keeps its in-memory copy until
-// the next start — the response says so and the UI relays it.
-app.delete('/api/ai/enrolled/:name', requireAdmin, (req, res) => {
+// Admin-only: this deletes biometric data. Pass ?student_uuid=<id> to target
+// one specific student; the name in the path is then only used for legacy
+// entries that were enrolled before UUID linking and carry no student_uuid,
+// so a namesake's enrollment is never removed by mistake. The
+// read-modify-write runs inside withEnrollJsonLock so it cannot interleave
+// with a browser enrollment finishing at the same time. A running AI keeps
+// its in-memory copy until the next start — the response says so and the UI
+// relays it.
+app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
+  const target = (req.params.name || '').trim().toLowerCase();
+  const uuid = String(req.query.student_uuid || '').trim();
+  if (!target && !uuid) return res.status(400).json({ error: 'Student name required' });
   try {
-    const target = (req.params.name || '').trim().toLowerCase();
-    if (!target) return res.status(400).json({ error: 'Student name required' });
-    const { aiDir } = aiPaths();
-    const dbPath = path.join(aiDir, 'enrolled_students.json');
-    if (!fs.existsSync(dbPath)) {
-      return res.status(404).json({ error: 'No faces enrolled yet' });
-    }
-    const json = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
-    const students = Array.isArray(json.students) ? json.students : [];
-    const idx = students.findIndex(st => (st.name || '').trim().toLowerCase() === target);
-    if (idx === -1) {
-      return res.status(404).json({ error: 'That student has no enrolled face' });
-    }
-    const [removed] = students.splice(idx, 1);
-    json.students = students;
-    fs.writeFileSync(dbPath, JSON.stringify(json, null, 2), 'utf-8');
-    logAudit(req.actor.id, 'face.unenroll', null, { name: removed.name });
+    const outcome = await withEnrollJsonLock(async () => {
+      const dbPath = path.join(aiPaths().aiDir, 'enrolled_students.json');
+      if (!fs.existsSync(dbPath)) return { status: 404, error: 'No faces enrolled yet' };
+      const json = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+      const students = Array.isArray(json.students) ? json.students : [];
+      let idx = uuid ? students.findIndex((st) => st.student_uuid === uuid) : -1;
+      if (idx === -1) {
+        // Legacy fallback: only entries with no UUID link may match by name.
+        const byName = students
+          .map((st, i) => ({ st, i }))
+          .filter(({ st }) => !st.student_uuid && (st.name || '').trim().toLowerCase() === target);
+        if (byName.length > 1) {
+          return { status: 409, error: 'Several legacy enrollments share this name; re-enroll them before removing' };
+        }
+        if (byName.length === 1) idx = byName[0].i;
+      }
+      if (idx === -1) return { status: 404, error: 'That student has no enrolled face' };
+      const [removed] = students.splice(idx, 1);
+      json.students = students;
+      fs.writeFileSync(dbPath, JSON.stringify(json, null, 2), 'utf-8');
+      return { removed };
+    });
+    if (!outcome.removed) return res.status(outcome.status).json({ error: outcome.error });
+    const { removed } = outcome;
+    logAudit(req.actor.id, 'face.unenroll', removed.student_uuid || null, { name: removed.name });
     const aiRunning = !!(aiProcess && aiProcess.exitCode === null);
     return res.json({ success: true, name: removed.name, aiRunning });
   } catch (e) {
@@ -2356,6 +2385,10 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
 
 // Module-level single-session state: only one browser enrollment at a time.
 let enrollSession = null; // { id, studentId, studentName, studentClass, child, port, startedAt }
+// True while POST /api/ai/enroll/session is between its "already active"
+// check and assigning enrollSession (helper startup takes seconds). Claimed
+// synchronously, so a double-click or two admins cannot each spawn a helper.
+let enrollSessionStarting = false;
 
 // Matches enroll_student.py's default --captures (5). The helper announces
 // the authoritative per-frame count; this is only what /api/ai/enroll/session
@@ -2434,9 +2467,20 @@ app.post('/api/ai/enroll/session', requireAdmin, async (req, res) => {
 
   // One helper at a time. A session whose helper already died does not block
   // a new one; the frame endpoint clears the stale state on its next call.
-  if (enrollSession && enrollSession.child.exitCode === null) {
+  if (enrollSessionStarting || (enrollSession && enrollSession.child.exitCode === null)) {
     return res.status(409).json({ error: 'An enrollment session is already active' });
   }
+  enrollSessionStarting = true;
+  try {
+    return await startEnrollSession(req, res, student);
+  } finally {
+    enrollSessionStarting = false;
+  }
+});
+
+// Spawn the helper and wait for it to come up. Only called with
+// enrollSessionStarting held by the route above.
+async function startEnrollSession(req, res, student) {
 
   // Not blocked while the recognition AI runs: enrollment uses the admin's
   // browser camera, not the classroom webcam the AI child holds.
@@ -2545,7 +2589,7 @@ app.post('/api/ai/enroll/session', requireAdmin, async (req, res) => {
     student_name: student.full_name,
     required_captures: ENROLL_REQUIRED_CAPTURES,
   });
-});
+}
 
 // POST /api/ai/enroll/frame - relay one browser-camera frame to the helper.
 // Body: { session_id, image, mode? } where image is a data URL or a raw
@@ -2581,8 +2625,9 @@ app.post('/api/ai/enroll/frame', requireAdmin, async (req, res) => {
 
 // POST /api/ai/enroll/complete - ask the helper to finalize the captures
 // into one 512-float embedding, then write enrolled_students.json with EXACTLY
-// the semantics of enroll_student.py (add_student / --overwrite): an entry
-// with the same name (case-insensitive) keeps its id and gets the embedding,
+// the semantics of enroll_student.py (add_student / --overwrite): the entry
+// for the same student (by UUID, or by name for an unlinked legacy entry)
+// keeps its id and gets the embedding,
 // class, timestamp and UUID refreshed; otherwise it is appended with
 // max(existing ids)+1. Admin-only.
 app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
@@ -2635,8 +2680,14 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
         if (!Array.isArray(db.students)) db.students = [];
       }
       const students = db.students;
-      const target = session.studentName.trim().toLowerCase();
-      const idx = students.findIndex((st) => (st.name || '').trim().toLowerCase() === target);
+      // Match on the Supabase UUID first. Fall back to the name ONLY for a
+      // legacy entry that has no UUID link yet (it gets linked below), so
+      // enrolling one child can never overwrite a namesake's embedding.
+      let idx = students.findIndex((st) => st.student_uuid === session.studentId);
+      if (idx === -1) {
+        const target = session.studentName.trim().toLowerCase();
+        idx = students.findIndex((st) => !st.student_uuid && (st.name || '').trim().toLowerCase() === target);
+      }
       const enrolledAt = localEnrollTimestamp(new Date());
       let result;
       if (idx !== -1) {

@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+
+function normName(name) {
+  return (name || '').toLowerCase().trim();
+}
 import { supabase } from '../lib/supabase';
 
 // Real face-enrollment status from the Express bridge:
-// GET /api/ai/enrolled → { enrolled: [{ name, class, enrolled_at }] }.
-// Names are lowercased + trimmed into a Set for O(1) lookups against
-// students.full_name. Polls every 30s so freshly enrolled students appear
+// GET /api/ai/enrolled → { enrolled: [{ name, class, enrolled_at, student_uuid }] }.
+// Use isEnrolled(student) to check one student: it matches on the Supabase
+// UUID, and falls back to the (lowercased, trimmed) name only for legacy
+// entries enrolled before UUID linking — so a namesake never shows as
+// enrolled because another child with the same name is. enrolledNames is
+// kept for callers that only need the raw name set. Polls every 30s so freshly enrolled students appear
 // without a manual reload; call refresh() to refetch immediately (e.g. right
 // after a successful enrollment).
 function useEnrolledFaces() {
   const [enrolledNames, setEnrolledNames] = useState(() => new Set());
+  const [enrolledUuids, setEnrolledUuids] = useState(() => new Set());
+  const [legacyNames, setLegacyNames] = useState(() => new Set());
   const [enrolled, setEnrolled] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -41,10 +50,19 @@ function useEnrolledFaces() {
           if (cancelled) return;
           const list = (body && body.enrolled) || [];
           const names = list
-            .map(function toKey(e) { return ((e && e.name) || '').toLowerCase().trim(); })
+            .map(function toKey(e) { return normName(e && e.name); })
+            .filter(Boolean);
+          const uuids = list
+            .map(function toUuid(e) { return (e && e.student_uuid) || ''; })
+            .filter(Boolean);
+          const legacy = list
+            .filter(function isLegacy(e) { return e && !e.student_uuid; })
+            .map(function toKey(e) { return normName(e.name); })
             .filter(Boolean);
           setEnrolled(list);
           setEnrolledNames(new Set(names));
+          setEnrolledUuids(new Set(uuids));
+          setLegacyNames(new Set(legacy));
           setError(null);
           setLoading(false);
           warnedRef.current = false;
@@ -70,7 +88,14 @@ function useEnrolledFaces() {
     };
   }, [refreshTick]);
 
-  return { enrolledNames, enrolled, loading, error, refresh };
+  const isEnrolled = useCallback(function isEnrolled(student) {
+    if (!student) return false;
+    if (student.id && enrolledUuids.has(student.id)) return true;
+    const key = normName(student.full_name);
+    return key ? legacyNames.has(key) : false;
+  }, [enrolledUuids, legacyNames]);
+
+  return { enrolledNames, enrolled, isEnrolled, loading, error, refresh };
 }
 
 export default useEnrolledFaces;

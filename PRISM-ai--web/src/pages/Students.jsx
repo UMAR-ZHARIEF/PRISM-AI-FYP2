@@ -244,7 +244,7 @@ export default function Students() {
   // bridge is down (error) or the first fetch is still in flight (loading), a
   // missing name does NOT mean "not registered", so badges show an unknown
   // state instead of a false negative.
-  const { enrolledNames, loading: facesLoading, error: facesError } = useEnrolledFaces();
+  const { isEnrolled, loading: facesLoading, error: facesError } = useEnrolledFaces();
   const facesKnown = !facesLoading && !facesError;
 
   // Normalize DB rows into the legacy UI shape so the rest of this page can render unchanged.
@@ -284,14 +284,14 @@ export default function Students() {
       photoUrl: row.photo_url || null,
       attendanceRate: rateStats ? rateStats.rate : null,
       attendanceStats: rateStats,
-      faceRegistered: enrolledNames.has((row.full_name || '').toLowerCase().trim()),
+      faceRegistered: isEnrolled(row),
       parent: parent?.name || '',
       parentPhone: parent?.phone || '',
       parentId: parent?.id || '',
       parentCount: parents.length,
       parentLinks: parents,
     };
-  }), [dbStudents, enrolledNames, parentsByStudent, ratesByStudent]);
+  }), [dbStudents, isEnrolled, parentsByStudent, ratesByStudent]);
 
   const filtered = students.filter(s => {
     const matchYear = filterYear === 'all' || s.year === Number(filterYear);
