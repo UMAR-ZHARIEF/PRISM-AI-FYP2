@@ -121,6 +121,28 @@ function localDateStr(d) {
   return `${y}-${m}-${day}`;
 }
 
+// A real calendar date in YYYY-MM-DD form, or null. The regex alone lets
+// 2026-02-31 through; the round-trip through Date rejects it.
+function isValidDateStr(str) {
+  if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+  const d = new Date(`${str}T00:00:00`);
+  return !Number.isNaN(d.getTime()) && localDateStr(d) === str;
+}
+
+// Fetch every row of a PostgREST select, past the default 1000-row cap,
+// by paging with .range(). buildQuery must return a fresh query each call
+// and order by a unique column so pages neither overlap nor skip rows.
+const SELECT_PAGE_SIZE = 1000;
+async function selectAllRows(buildQuery) {
+  const rows = [];
+  for (let from = 0; ; from += SELECT_PAGE_SIZE) {
+    const { data, error } = await buildQuery().range(from, from + SELECT_PAGE_SIZE - 1);
+    if (error) return { data: null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < SELECT_PAGE_SIZE) return { data: rows, error: null };
+  }
+}
+
 // ── In-Memory Data Store ─────────────────────────────────────────────────────
 // This stores all live data from the AI. In production, use a database.
 
@@ -1280,11 +1302,9 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
   // ?date=YYYY-MM-DD (optional, defaults to today, LOCAL calendar day).
   // A malformed date is a client bug: reject it instead of silently
   // returning today's rows.
-  const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
-    ? req.query.date
-    : null;
+  const dateStr = isValidDateStr(req.query.date) ? req.query.date : null;
   if (req.query.date && !dateStr) {
-    return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    return res.status(400).json({ error: 'date must be a real date in YYYY-MM-DD form' });
   }
   const day = dateStr || localDateStr(new Date());
 
@@ -1345,11 +1365,9 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
 app.get('/api/engagement/risk', requireStaff, async (req, res) => {
   if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
 
-  const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
-    ? req.query.date
-    : null;
+  const dateStr = isValidDateStr(req.query.date) ? req.query.date : null;
   if (req.query.date && !dateStr) {
-    return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    return res.status(400).json({ error: 'date must be a real date in YYYY-MM-DD form' });
   }
   const day = dateStr || localDateStr(new Date());
 
@@ -1417,11 +1435,12 @@ app.get('/api/engagement/risk', requireStaff, async (req, res) => {
     // one field, so it logs instead of failing the endpoint.
     const winStart = new Date(`${day}T00:00:00`);
     winStart.setDate(winStart.getDate() - (RISK_WINDOW_DAYS - 1));
-    const { data: winRows, error: winErr } = await supabase
+    const { data: winRows, error: winErr } = await selectAllRows(() => supabase
       .from('engagement_summaries')
       .select('student_id')
       .gte('date', localDateStr(winStart))
-      .lte('date', day);
+      .lte('date', day)
+      .order('id'));
     const dayCounts = new Map();
     if (winErr) {
       console.error('[risk] window count failed:', winErr.message);
@@ -1565,10 +1584,11 @@ app.get('/api/admin/parents/search', requireAdmin, async (req, res) => {
   const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   if (query.length < 2) return res.json([]);
   try {
-    const { data: parents, error: profileError } = await supabase
+    const { data: parents, error: profileError } = await selectAllRows(() => supabase
       .from('profiles')
       .select('id, full_name, phone')
-      .eq('role', 'parent');
+      .eq('role', 'parent')
+      .order('id'));
     if (profileError) return res.status(500).json({ error: 'Could not search parent accounts' });
     const parentById = new Map((parents || []).map(parent => [parent.id, parent]));
     const matches = [];
@@ -1758,6 +1778,12 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
     if (!VALID_ROLES.includes(role)) {
       return res.status(400).json({ error: `role must be one of ${VALID_ROLES.join(', ')}` });
     }
+    // An admin cannot change their own role. requireAdmin means the actor
+    // is an admin, so this also guarantees at least one admin always
+    // remains: demoting someone else still leaves the actor.
+    if (targetId === req.actor.id && role !== 'admin') {
+      return res.status(400).json({ error: "Can't change your own role" });
+    }
     updates.role = role;
   }
   if (phone !== undefined) {
@@ -1885,9 +1911,10 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
 app.get('/api/admin/users/list', requireAdmin, async (req, res) => {
   try {
     // 1. Fetch all profiles
-    const { data: profiles, error: pErr } = await supabase
+    const { data: profiles, error: pErr } = await selectAllRows(() => supabase
       .from('profiles')
-      .select('id, role, full_name, phone, avatar_url, created_at, updated_at');
+      .select('id, role, full_name, phone, avatar_url, created_at, updated_at')
+      .order('id'));
     if (pErr) return res.status(500).json({ error: pErr.message });
 
     // 2. Page through auth.users via admin API to build an id→email map
