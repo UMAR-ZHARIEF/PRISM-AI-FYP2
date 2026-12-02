@@ -607,6 +607,15 @@ async function resolveEngagementStudent(det) {
   return student;
 }
 
+// Share of a session that counts toward "at risk": time disengaged plus
+// time off camera (no_face). This is the same total aggregate_engagement
+// (0008) compares with engagement_at_risk_threshold to set at_risk, so the
+// class gate, the alert and the rolling risk score all use one definition.
+// Inputs and result are 0-1 fractions.
+function concernShare(row) {
+  return (Number(row && row.disengaged_pct) || 0) + (Number(row && row.no_face_pct) || 0);
+}
+
 // Aggregate one student's day summary, then apply the class gate and the
 // at-risk alert. Runs inside the fire-and-forget chain only: every failure
 // logs and never touches the attendance response.
@@ -635,7 +644,7 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
     //    and the homeroom-teacher lookup).
     const { data: summary, error: sumErr } = await supabase
       .from('engagement_summaries')
-      .select('at_risk, disengaged_pct, student:students(full_name, class_section_id)')
+      .select('at_risk, disengaged_pct, no_face_pct, student:students(full_name, class_section_id)')
       .eq('student_id', studentId)
       .eq('date', dateStr)
       .maybeSingle();
@@ -645,22 +654,23 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
     }
     if (!summary || !summary.at_risk) return;
 
-    // 4) Class-average gate: when most of the class is disengaged the
-    //    reading is ambient (collective note-writing), not an individual
-    //    problem. Un-flag the student so the summary endpoint stays
+    // 4) Class-average gate: when most of the class is disengaged or off
+    //    camera the reading is ambient (collective note-writing, a camera
+    //    pointed away), not an individual problem. Uses the same
+    //    disengaged + off-camera total as the at_risk flag. Un-flag the student so the summary endpoint stays
     //    consistent with the skip decision.
     const sectionId = summary.student?.class_section_id || null;
     if (sectionId) {
       const { data: classRows, error: clsErr } = await supabase
         .from('engagement_summaries')
-        .select('disengaged_pct, students!inner(class_section_id)')
+        .select('disengaged_pct, no_face_pct, students!inner(class_section_id)')
         .eq('date', dateStr)
         .eq('students.class_section_id', sectionId);
       if (clsErr) {
         console.warn('[engagement] class-average lookup failed:', clsErr.message);
       } else if (Array.isArray(classRows) && classRows.length > 0) {
         const classAvg = classRows.reduce(
-          (sum, r) => sum + (Number(r.disengaged_pct) || 0),
+          (sum, r) => sum + concernShare(r),
           0
         ) / classRows.length;
         // engagement_summaries stores the *_pct columns as 0-1 fractions,
@@ -695,14 +705,16 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
     if (!teacherId) return;
 
     const studentName = summary.student?.full_name || 'A student';
-    // disengaged_pct is a 0-1 fraction in the DB; scale to percent for text.
-    const pct = Math.round((Number(summary.disengaged_pct) || 0) * 100);
+    // Both parts of the at_risk total, so the teacher sees why the student
+    // was flagged. 0-1 fractions in the DB; scaled to percent for text.
+    const disengagedPct = Math.round((Number(summary.disengaged_pct) || 0) * 100);
+    const offCameraPct = Math.round((Number(summary.no_face_pct) || 0) * 100);
     const { error: nErr } = await supabase.from('notifications').insert({
       recipient_id: teacherId,
       scope: 'user',
       type: 'engagement',
       title: `${studentName} engagement concern`,
-      body: `${studentName} has been disengaged in ${pct}% of today's session.`,
+      body: `${studentName}: disengaged ${disengagedPct}%, off camera ${offCameraPct}% of today's session.`,
     });
     if (nErr) console.warn('[engagement] at-risk notification failed:', nErr.message);
   } catch (e) {
@@ -733,7 +745,10 @@ const RISK_BAND_WATCH = 35;
 // engagement_summaries rows inside the window (days WITH data only).
 // Kept separate from the queries so the trends endpoint can reuse it
 // for its compute-on-demand path. *_pct inputs are 0-1 fractions, the
-// engagement_summaries storage scale.
+// engagement_summaries storage scale. Every figure here is the
+// concernShare (disengaged + off camera), the same total the daily at_risk
+// flag uses; the stored rolling_disengaged / recent_disengaged columns keep
+// their original names but hold that total.
 function computeRiskStats(windowRows) {
   const n = windowRows.length;
   if (n < RISK_MIN_DAYS) {
@@ -748,17 +763,17 @@ function computeRiskStats(windowRows) {
   }
 
   const mean = (arr) => arr.reduce((sum, v) => sum + v, 0) / arr.length;
-  const rolling = mean(windowRows.map((r) => Number(r.disengaged_pct) || 0));
-  const recent = mean(windowRows.slice(-3).map((r) => Number(r.disengaged_pct) || 0));
+  const rolling = mean(windowRows.map(concernShare));
+  const recent = mean(windowRows.slice(-3).map(concernShare));
 
-  // Ordinary least squares slope of disengaged_pct against the day
+  // Ordinary least squares slope of the concern share against the day
   // index (0, 1, 2, ...) over the available days: fraction per day.
   const yMean = rolling;
   const xMean = (n - 1) / 2;
   let num = 0;
   let den = 0;
   for (let i = 0; i < n; i++) {
-    const y = Number(windowRows[i].disengaged_pct) || 0;
+    const y = concernShare(windowRows[i]);
     num += (i - xMean) * (y - yMean);
     den += (i - xMean) * (i - xMean);
   }
@@ -773,7 +788,7 @@ function computeRiskStats(windowRows) {
   // Fractions -> human text: whole-number percents, slope in
   // percentage points per day with 1 decimal.
   const slopeText = (Math.round(slope * 1000) / 10).toFixed(1);
-  const triggerReason = `Two-week average ${Math.round(rolling * 100)}%, recent three days ${Math.round(recent * 100)}%, trend ${trendWord} (slope ${slopeText} points/day)`;
+  const triggerReason = `Disengaged or off camera: two-week average ${Math.round(rolling * 100)}%, recent three days ${Math.round(recent * 100)}%, trend ${trendWord} (slope ${slopeText} points/day)`;
 
   return {
     rolling,
@@ -794,7 +809,7 @@ async function computeRiskForStudent(studentId, dateStr) {
 
   const { data: windowRows, error } = await supabase
     .from('engagement_summaries')
-    .select('date, disengaged_pct')
+    .select('date, disengaged_pct, no_face_pct')
     .eq('student_id', studentId)
     .gte('date', localDateStr(start))
     .lte('date', dateStr)
@@ -1313,7 +1328,7 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
     // filtered in JS (avoids PostgREST alias-vs-filter ambiguity).
     const { data, error } = await supabase
       .from('engagement_summaries')
-      .select('student_id, attentive_pct, disengaged_pct, at_risk, dominant_emotion, student:students(full_name, class_section_id, class_section:class_sections(name))')
+      .select('student_id, attentive_pct, disengaged_pct, no_face_pct, at_risk, dominant_emotion, student:students(full_name, class_section_id, class_section:class_sections(name))')
       .eq('date', day);
     if (error) {
       console.error('[engagement] summary query failed:', error.message);
@@ -1344,6 +1359,7 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
       // fractions, but the UI renders these keys as 0-100 percentages.
       attentive_pct: Math.round((Number(row.attentive_pct) || 0) * 100),
       disengaged_pct: Math.round((Number(row.disengaged_pct) || 0) * 100),
+      no_face_pct: Math.round((Number(row.no_face_pct) || 0) * 100),
       at_risk: row.at_risk,
       dominant_emotion: row.dominant_emotion,
     }));

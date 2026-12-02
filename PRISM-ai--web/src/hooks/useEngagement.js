@@ -34,6 +34,7 @@ function normalizeSummary(row, index) {
     className: pickStr(row, ['class', 'class_name', 'className', 'class_section']),
     attentivePct: pickNum(row, ['attentive_pct', 'attentivePercent', 'attentive_percent', 'percent_attentive']),
     disengagedPct: pickNum(row, ['disengaged_pct', 'disengagedPercent', 'disengaged_percent', 'percent_disengaged']),
+    offCameraPct: pickNum(row, ['no_face_pct', 'noFacePct', 'off_camera_pct', 'offCameraPct']),
     dominantEmotion: pickStr(row, ['dominant_emotion', 'dominantEmotion', 'emotion']),
     atRisk: Boolean(row && (row.at_risk ?? row.atRisk ?? row.is_at_risk)),
   };
