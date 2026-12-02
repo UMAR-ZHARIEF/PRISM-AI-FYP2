@@ -1,6 +1,6 @@
 # FYP SRS Gap Review
 
-Reviewed against `PRISM-AI_FYP1_SRS.docx` (Version 4.0) and current repository contents on 2026-11-27.
+Reviewed against `PRISM-AI_FYP1_SRS.docx` (Version 4.0) and current repository contents on 2026-11-27. Direct-API authorization results added 2026-12-01. Code-review fixes and their checks added 2026-12-02.
 
 ## Verified
 
@@ -13,6 +13,11 @@ Reviewed against `PRISM-AI_FYP1_SRS.docx` (Version 4.0) and current repository c
 | REQ-66: parent data isolation | Parent one saw Students One and Two only. Parent two’s portal showed Student Four only. Direct RLS requests hid unlinked students. |
 | REQ-67: parent notifications | Parent-scoped notification query returned Student Four’s present notification and no other students’ attendance notifications. |
 | REQ-L1, REQ-L5: policy versions and gate | Test database had privacy 1.0.0 effective after 1.1.0. Corrected ordering; the acceptance RPC then passed for the already-accepted admin. An unaccepted parent saw the policy dialog without protected portal content after the `LegalGate.jsx` change. |
+| REQ-31–43 (partial): direct-API role enforcement | `scripts/test-auth-matrix.mjs`, 2026-12-01, 59 checks against the running API. All six `/api/admin/*` endpoints refused unauthenticated calls (401 `Missing token`), forged tokens (401 `Invalid token`), and an authenticated teacher (403 `Admin only`) — including the mutating POST/PATCH/DELETE user endpoints. All six staff endpoints refused unauthenticated calls and served a teacher. Admin positive control returned 200. 52 passed, 0 failed. Account count was 45 before and after, with no probe records created. |
+| REQ-08–21 (partial): AI attendance never overwrites an existing record | `scripts/test-attendance-no-overwrite.mjs`, 2026-12-01, 14 checks against the isolated test database. A teacher's manual `absent` stayed `absent` with its `marked_by` after an AI detection; an earlier AI check-in (present 07:45) was not changed to `late` by a later detection; with no record, the AI insert still created one. All passed. Uses one test student on 2099-01-01 and removes the row afterwards. The AI request path itself (`POST /api/attendance`) is stubbed on this branch, so the database call was run directly. |
+| REQ-23–29 (partial): students who share a name stay enrolled separately | Offline run of the real `enroll/complete` and `DELETE /api/ai/enrolled` route code from `server/server.js` against a temporary `enrolled_students.json`, 2026-12-01. Before the fix, enrolling a second "Ahmad bin Ali" overwrote the first. After the fix, 10 checks passed: both kept, re-enrolment replaces only the right student, removal removes only the right student, legacy name-only entries are linked on re-enrolment, and a concurrent removal and enrolment both persist. Not end to end: camera and biometric consent were not involved. |
+| REQ-31–43 (partial): an admin cannot change their own role | `scripts/test-self-demotion.mjs`, 2026-12-01, 6 checks against the running API. Admin changing own role to teacher or parent returned 400 and the role stayed admin; changing another user's role was not blocked; a teacher still received 403. All passed. |
+| Engagement endpoints: date validation | `scripts/test-date-validation.mjs`, 2026-12-01, 17 checks. `/api/engagement/summary` and `/api/engagement/risk` returned 400 for impossible or malformed dates (2026-02-31, 2025-02-29, 2026-13-45, abc) and 200 for real ones. Before the fix the impossible dates returned 500. All passed. |
 | Database isolation | Original project `noyafradgbejnufoxdoy` stayed at 91 students. Isolated test project has five labeled students. |
 
 ## Not yet verified end to end
@@ -22,7 +27,23 @@ Reviewed against `PRISM-AI_FYP1_SRS.docx` (Version 4.0) and current repository c
 - REQ-31–43: full admin user operations, AI controls, audit view, school reports, and announcements.
 - REQ-44–56: camera capture through recognition, attendance persistence, and notification flow. Camera hardware has not arrived.
 - REQ-64–69: parent attendance history, notifications, progress charts, and consent actions. Parent visibility was tested; other interactions were not.
+- Role enforcement on the seven admin-only `/api/ai/*` endpoints is **masked on this branch**. `app.use('/api/ai', requireStaff, ...)` at `server/server.js:945` returns 409 for any non-GET request before the route's own `requireAdmin` runs, so a teacher is refused by the kill-switch rather than by the role guard. The requests are blocked, but `requireAdmin` is never exercised. Re-run `scripts/test-auth-matrix.mjs` on the camera branch, where the kill-switch is absent and those guards become load-bearing.
+- Parent-token tests against staff and admin HTTP endpoints could not be run. Both test parent accounts exist in the isolated database, but their generated passwords were displayed once and are not stored, so no parent JWT could be obtained. Parent isolation remains verified at the database/RLS layer only, not at the HTTP layer.
 - Automated integration tests: web package defines build and lint scripts, but no automated test script.
+
+## Fixes from code review (2026-12-01)
+
+A code review of this branch found the issues below. Each was fixed, checked as recorded in the table above where a check was possible, and pushed to `test/manual-student-entry`.
+
+| Commit | Fix |
+| --- | --- |
+| `3a3ce4b` | Face enrolment, removal, daily attendance de-duplication and the enrolled-status display identify students by `student_uuid` instead of name, so two students with the same name no longer overwrite each other. Two simultaneous enrolment starts can no longer leave an untracked Python helper running. |
+| `5ccb7a8` | AI detections insert attendance with `ON CONFLICT DO NOTHING`: the first record of the day wins, a teacher's manual mark is never overwritten, and no notification is sent when nothing was inserted. Manual marking can still change a record. |
+| `f9d2a38` | Engagement endpoints reject impossible dates with 400. Large selects page past the 1000-row limit (risk window, user list, parent search). An admin cannot change their own role, so at least one admin always remains. |
+| `9342f72` | At-risk uses one definition everywhere: disengaged + off-camera time above the threshold (default 60%), the same rule as `aggregate_engagement`. The teacher alert shows both figures, the class-average check and the rolling risk score use the same total, and the Engagement page has an Off Camera column. |
+| `d0cb337` | On startup the server stops a leftover AI process only if it is the PID it recorded, so a reused Windows PID can no longer cause an unrelated program to be killed. Linux/macOS port detection now reads `lsof` output correctly. Not tested: needs a crashed AI process. |
+
+Deferred: a parent changed to teacher keeps their parent–student links (needs a decision); end-to-end camera checks wait for the hardware.
 
 ## SRS corrections needed
 
