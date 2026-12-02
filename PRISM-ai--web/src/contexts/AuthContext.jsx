@@ -43,6 +43,11 @@ export default function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  // True while the profile for a just-signed-in session is still being
+  // fetched. `loading` only covers the first restore on mount, so without
+  // this a fresh sign-in briefly looks like "session but no profile" and
+  // Login flashes its "Account Pending" card.
+  const [profileLoading, setProfileLoading] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [sessionExpiringSoon, setSessionExpiringSoon] = useState(false);
 
@@ -131,8 +136,11 @@ export default function AuthProvider({ children }) {
         // again — clear any stale "expired" flag from a previous session.
         setSessionExpired(false);
         userSignedOutRef.current = false;
+        setProfileLoading(true);
         fetchProfile(newSession.user.id).then((p) => {
-          if (!cancelled) setProfile(p);
+          if (cancelled) return;
+          setProfile(p);
+          setProfileLoading(false);
         });
       } else {
         setProfile(null);
@@ -194,6 +202,7 @@ export default function AuthProvider({ children }) {
       user,
       profile,
       loading,
+      profileLoading,
       sessionExpired,
       sessionExpiringSoon,
       signIn,
@@ -206,6 +215,7 @@ export default function AuthProvider({ children }) {
       user,
       profile,
       loading,
+      profileLoading,
       sessionExpired,
       sessionExpiringSoon,
       signIn,
