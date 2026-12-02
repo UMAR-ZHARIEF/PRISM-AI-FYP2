@@ -346,6 +346,11 @@ function findPortPid(port, cb) {
     : `lsof -ti tcp:${port} -sTCP:LISTEN`;
   exec(cmd, { windowsHide: true }, (err, stdout) => {
     if (err && !stdout) return cb(null); // findstr exits 1 on no match
+    if (os.platform() !== 'win32') {
+      // lsof -t prints bare PIDs, one per line (already LISTEN-filtered).
+      const pid = parseInt(String(stdout).trim().split(/\s+/)[0], 10);
+      return cb(Number.isInteger(pid) && pid > 0 ? pid : null);
+    }
     for (const line of String(stdout).split(/\r?\n/)) {
       const cols = line.trim().split(/\s+/);
       if (cols.length < 2) continue;
@@ -362,7 +367,7 @@ function findPortPid(port, cb) {
 // while Python is running, ai.pid survives with a live PID and the orphaned
 // Python keeps holding the camera + stream port. On boot: a stale PID (its
 // process is gone) is just cleared; a PID that is alive AND the stream port
-// is occupied is treated as our leftover and terminated, so a fresh
+// is held by THAT SAME PID is treated as our leftover and terminated, so a fresh
 // /api/ai/start gets a clean camera. The old child cannot be re-adopted (we
 // have no ChildProcess handle for it), so ai.pid is cleared either way — this
 // server instance is not its supervisor.
@@ -378,7 +383,12 @@ function reconcileAiPid() {
 
   console.log(`[AI] Startup: ai.pid holds live PID ${pid} — checking port ${AI_PORT}...`);
   findPortPid(AI_PORT, (portPid) => {
-    if (portPid) {
+    if (portPid && portPid !== pid) {
+      // Windows reuses PIDs: the recorded one may now be an unrelated
+      // program. Kill nothing; an admin can use the force-kill button
+      // (DELETE /api/ai/process), which targets the port holder directly.
+      console.log(`[AI] Startup: port ${AI_PORT} is held by PID ${portPid}, not the recorded PID ${pid} — killing nothing; use the force stop in Admin Panel → AI if it is a stuck AI`);
+    } else if (portPid) {
       console.log(`[AI] Startup: port ${AI_PORT} is occupied (PID ${portPid}) — PID ${pid} looks like an orphaned AI child; killing it`);
       try {
         process.kill(pid, 'SIGTERM');
