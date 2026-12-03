@@ -4,12 +4,21 @@
 // change the corresponding markdown file in this directory.
 
 export const POLICY_VERSIONS = {
-  terms: '1.0.0',
-  // privacy 1.1.0 (Route A reword) requires a matching policy_documents row
-  // (kind='privacy', version='1.1.0') before use; otherwise acceptance
-  // recording fail-closes. See .pi/work-reports/fix-fx7.md for the insert.
-  privacy: '1.1.0',
-  biometric: '1.0.0',
+  // terms 1.2.0 (feeling-reading disclosure) requires its policy_documents row
+  // (kind='terms', version='1.2.0') to be effective; otherwise acceptance
+  // recording fail-closes. Seeded by supabase/migrations/0018.
+  terms: '1.2.0',
+  // privacy 1.3.0 (feeling-reading disclosure) requires its policy_documents
+  // row (kind='privacy', version='1.3.0') to be effective; otherwise
+  // acceptance recording fail-closes. Seeded by supabase/migrations/0018.
+  // (Historical: privacy 1.1.0 (Route A reword) needed the same treatment;
+  // see .pi/work-reports/fix-fx7.md and migration 0014; privacy 1.2.0 and
+  // terms 1.1.0 were seeded by migration 0017.)
+  privacy: '1.3.0',
+  // biometric 1.1.0 (feeling-reading disclosure) requires its policy_documents
+  // row (kind='biometric', version='1.1.0') to be effective; the server
+  // consent check fail-closes without it. Seeded by supabase/migrations/0018.
+  biometric: '1.1.0',
   staff: '1.0.0',
 };
 

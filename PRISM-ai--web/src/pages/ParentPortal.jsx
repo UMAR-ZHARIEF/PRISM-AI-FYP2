@@ -8,6 +8,7 @@ import useNotifications from '../hooks/useNotifications';
 import useSchoolEvents from '../hooks/useSchoolEvents';
 import { supabase } from '../lib/supabase';
 import { attendanceRate } from '../lib/attendanceRate';
+import { POLICY_VERSIONS } from '../legal/version';
 import './ParentPortal.css';
 
 // App "today" anchor — the real current date.
@@ -151,7 +152,7 @@ export default function ParentPortal() {
     let cancelled = false;
     supabase
       .from('biometric_consents')
-      .select('granted, revoked_at, granted_at, student_id')
+      .select('granted, revoked_at, granted_at, student_id, policy_version')
       .eq('student_id', childId)
       .is('revoked_at', null)
       .order('created_at', { ascending: false })
@@ -162,6 +163,16 @@ export default function ParentPortal() {
       });
     return () => { cancelled = true; };
   }, [childId]);
+
+  // Decision A2: a yes recorded under an older consent form version must be
+  // asked again, because the notice now also covers feeling estimates. A no
+  // stands and is never re-asked, and attendance never depends on the version.
+  // Legacy rows with no stored version count as older, so they are re-asked.
+  const needsReview = Boolean(
+    biometricConsent
+    && biometricConsent.granted
+    && biometricConsent.policy_version !== POLICY_VERSIONS.biometric,
+  );
 
   // Upcoming school events: next 30 days from "today"
   const eventFromDate = useMemo(() => toISODate(APP_TODAY), []);
@@ -193,7 +204,8 @@ export default function ParentPortal() {
 
   // Weekly stats — last 7 calendar days (relative to APP_TODAY) using DB records.
   // attendanceRate = shared utility ((present + late) / total), so a late mark
-  // still counts as attended, consistent with every other page; 0% until records exist.
+  // still counts as attended, consistent with every other page; null until records
+  // exist (rendered as the same '—' no-data mark the Reports page uses).
   const weeklyStats = useMemo(() => {
     const weekAgo = new Date(APP_TODAY);
     weekAgo.setDate(weekAgo.getDate() - 7);
@@ -207,7 +219,7 @@ export default function ParentPortal() {
       else if (r.status === 'late') late++;
     });
     const { rate } = attendanceRate(weekRecords);
-    return { present, absent, late, attendanceRate: rate != null ? Math.round(rate) : 0 };
+    return { present, absent, late, attendanceRate: rate != null ? Math.round(rate) : null };
   }, [attendanceRecords]);
 
   // Calendar grid
@@ -266,7 +278,7 @@ export default function ParentPortal() {
         <nav className="pp-nav">
           <div className="pp-nav-container">
             <Link to="/" className="pp-nav-logo">
-              <span className="pp-nav-mark">P/A</span>
+              <img src="/logo.png" alt="PRISM-AI Logo" className="pp-nav-logo-img" />
               <span className="pp-nav-name">PRISM-AI</span>
             </Link>
             <div className="pp-nav-right">
@@ -350,7 +362,7 @@ export default function ParentPortal() {
       <nav className="pp-nav">
         <div className="pp-nav-container">
           <Link to="/" className="pp-nav-logo">
-            <span className="pp-nav-mark">P/A</span>
+            <img src="/logo.png" alt="PRISM-AI Logo" className="pp-nav-logo-img" />
             <span className="pp-nav-name">PRISM-AI</span>
           </Link>
 
@@ -412,7 +424,20 @@ export default function ParentPortal() {
             </Link>
           </section>
         )}
-        {childId && biometricConsent && (
+        {childId && biometricConsent && needsReview && (
+          <section className="pp-consent-banner pp-consent-banner-needed reveal reveal-1">
+            <span className="tape tl" />
+            <div className="pp-consent-icon"><ShieldAlert size={22} /></div>
+            <div className="pp-consent-text">
+              <strong>Action needed: consent notice updated for {childName}</strong>
+              <p>The consent notice now also covers estimating your child&apos;s feelings and attention during lessons. Please read it and answer again. Until you do, attendance by camera continues, and feeling reading is paused.</p>
+            </div>
+            <Link to={`/parent/consent/${childId}`} className="btn btn-primary">
+              Review now
+            </Link>
+          </section>
+        )}
+        {childId && biometricConsent && !needsReview && (
           <section className={`pp-consent-banner ${biometricConsent.granted ? 'pp-consent-banner-yes' : 'pp-consent-banner-no'} reveal reveal-1`}>
             <span className="tape tr" />
             <div className="pp-consent-icon">
@@ -424,7 +449,7 @@ export default function ParentPortal() {
               </strong>
               <p>
                 {biometricConsent.granted
-                  ? `${childName}'s face data is being used for attendance. You can withdraw consent any time.`
+                  ? `${childName}'s face data is being used for automated attendance, and to estimate attention and feelings during lessons. You can withdraw consent any time.`
                   : `${childName} is being marked present manually. You can change this any time.`}
               </p>
             </div>
@@ -480,6 +505,9 @@ export default function ParentPortal() {
         </section>
 
         {/* === STATS === */}
+        {/* The four cards below count only this window (see weeklyStats), so the
+            period is stated here; '—' shows on the rate card when it is empty. */}
+        <p className="eyebrow pp-stats-caption">Last 7 days</p>
         <section className="pp-stats grid-4 reveal reveal-3">
           <div className="stat-card s-green pp-stat pp-stat-1">
             <div className="stat-info">
@@ -501,7 +529,16 @@ export default function ParentPortal() {
           </div>
           <div className="stat-card s-blue pp-stat pp-stat-4">
             <div className="stat-info">
-              <h3>{weeklyStats.attendanceRate}<span className="pp-pct">%</span></h3>
+              {/* No records in the window: same '—' no-data mark as Reports.jsx,
+                  with the % hidden; otherwise the rounded percentage. */}
+              <h3>
+                {weeklyStats.attendanceRate == null ? '—' : (
+                  <>
+                    {weeklyStats.attendanceRate}
+                    <span className="pp-pct">%</span>
+                  </>
+                )}
+              </h3>
               <p>Attendance Rate</p>
             </div>
           </div>

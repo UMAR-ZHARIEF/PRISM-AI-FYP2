@@ -1,6 +1,6 @@
 # Terma Perkhidmatan PRISM-AI
 
-**Versi 1.0.0 — Berkuat kuasa dari 19 Mei 2026**
+**Versi 1.2.0, berkuat kuasa dari 24 November 2026**
 
 Terma ini mengawal penggunaan anda terhadap PRISM-AI, sebuah sistem kehadiran sekolah rendah yang dibantu AI. Dengan log masuk, anda bersetuju dengan Terma ini dan [Dasar Privasi](/privacy?lang=bm) kami.
 
@@ -24,7 +24,8 @@ Anda mesti berumur sekurang-kurangnya 18 tahun untuk mendaftar atau menerima Ter
 
 PRISM-AI membantu sekolah:
 
-- Merekod kehadiran harian, termasuk melalui pengecaman wajah automatik di mana persetujuan telah diberikan.
+- Merekod kehadiran harian, termasuk melalui pengecaman wajah automatik menggunakan kamera di dalam kelas di mana persetujuan telah diberikan.
+- Menganggar tahap tumpuan murid semasa pelajaran, untuk membantu guru mengenal pasti murid yang mungkin memerlukan sokongan.
 - Menjana laporan untuk pentadbiran sekolah.
 - Menghantar pemberitahuan kepada ibu bapa tentang kehadiran anak.
 - Mengekalkan senarai murid, kelas, guru, dan mata pelajaran.
@@ -47,6 +48,15 @@ Anda **tidak boleh**:
 
 Penyalahgunaan boleh menjadi kesalahan jenayah di bawah Akta Jenayah Komputer 1997 (Seksyen 3-5: akses tanpa kebenaran, pengubahsuaian, dan komunikasi salah — denda sehingga RM 150,000 dan/atau penjara sehingga 10 tahun).
 
+**Cara akaun dicipta.** Pentadbir sekolah mencipta setiap akaun; tiada
+pendaftaran awam. Semasa penciptaan, pentadbir merekodkan nama penuh, alamat
+e-mel, peranan, dan secara pilihan nombor telefon anda, serta menyerahkan
+kata laluan awal secara terus (tiada e-mel dihantar). Anda tidak boleh
+menukar nama, e-mel, telefon, atau kata laluan anda sendiri dalam aplikasi;
+hubungi pentadbir sekolah. Akaun ibu bapa dihubungkan dengan anak mereka
+oleh pihak sekolah; sehingga hubungan itu wujud, akaun tidak memaparkan
+maklumat murid.
+
 ## 4. Penggunaan yang boleh diterima
 
 PRISM-AI adalah untuk kegunaan sekolah sahaja. Anda bersetuju untuk tidak:
@@ -60,6 +70,8 @@ PRISM-AI adalah untuk kegunaan sekolah sahaja. Anda bersetuju untuk tidak:
 Cara kami mengumpul, menggunakan, dan melindungi data anda dijelaskan dalam [Dasar Privasi](/privacy?lang=bm). Dasar Privasi adalah sebahagian daripada Terma ini.
 
 Jika wajah anak anda akan digunakan untuk kehadiran, persetujuan nyata berasingan diperlukan. Lihat [Notis Persetujuan Data Biometrik](/biometric-consent?lang=bm).
+
+Persetujuan yang sama juga meliputi anggaran perasaan dan tumpuan anak anda semasa pelajaran. Anggaran ini dibuat secara automatik dan mungkin tidak tepat. Ia ditunjukkan hanya kepada kakitangan sekolah. Ia tidak pernah digunakan untuk gred, rekod tingkah laku, atau sebarang keputusan mengenai anak anda.
 
 ## 6. Perubahan pada Terma
 
@@ -85,6 +97,7 @@ Jika anda mempunyai aduan tentang cara sekolah menggunakan data anda, anda boleh
 PRISM-AI disediakan "sebagaimana adanya" untuk kegunaan sekolah. Sekolah akan membuat usaha munasabah untuk memastikan sistem tersedia dan tepat, tetapi:
 
 - Pengecaman wajah automatik tidak sempurna. Ganti tangan manual sentiasa tersedia.
+- Anggaran tumpuan dan perasaan adalah panduan untuk guru. Ia mungkin tidak tepat.
 - Gangguan perkhidmatan boleh berlaku (penyelenggaraan, gangguan rangkaian, kegagalan kuasa).
 - Kami tidak bertanggungjawab atas kesusahan biasa yang disebabkan oleh gangguan.
 

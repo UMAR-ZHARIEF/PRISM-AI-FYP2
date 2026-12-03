@@ -1,6 +1,6 @@
 # Dasar Privasi PRISM-AI
 
-**Versi 1.1.0, berkuat kuasa dari 26 Oktober 2026**
+**Versi 1.3.0, berkuat kuasa dari 24 November 2026**
 
 Dasar Privasi ini menerangkan cara PRISM-AI mengumpul, menggunakan, menyimpan, dan melindungi data peribadi, mematuhi **Akta Perlindungan Data Peribadi 2010 (Akta 709)** Malaysia sebagaimana dipinda oleh **Akta Perlindungan Data Peribadi (Pindaan) 2024 (Akta A1727)**.
 
@@ -31,6 +31,7 @@ Kami mengumpul kategori data peribadi berikut:
 - **Embedding wajah** — senarai nombor yang mewakili struktur geometri wajah anak, dijana oleh model AI. *Ini adalah data peribadi sensitif.* Lihat Seksyen 8 di bawah.
 - Rekod kehadiran (tarikh, masa, status: hadir/tidak hadir/lewat)
 - Catatan guru tentang tingkah laku, prestasi, atau kebajikan
+- Bacaan perasaan dan penglibatan: setiap 10 saat semasa kamera di dalam kelas berjalan, satu daripada sepuluh label perasaan (contohnya, Happy, Neutral, atau Worried) dan keadaan fokus atau tidak fokus yang ditentukan daripada label itu, bersama ringkasan harian dan skor risiko 14 hari yang dibina daripadanya. Lihat Seksyen 8 di bawah.
 
 ### Tentang ibu bapa dan kakitangan
 - Nama penuh, e-mel, nombor telefon
@@ -45,7 +46,20 @@ Kami mengumpul data daripada:
 
 - **Anda**, apabila anda mengisi borang dalam PRISM-AI.
 - **Sekolah**, apabila mereka mendaftar anak anda.
-- **Peranti automatik** di sekolah (kamera di pintu masuk) apabila pengecaman wajah didayakan dengan persetujuan.
+- **Peranti automatik** di sekolah (kamera di dalam kelas) apabila pengecaman wajah didayakan dengan persetujuan.
+
+### Tentang penciptaan akaun
+PRISM-AI tiada pendaftaran awam. Setiap akaun dicipta oleh pentadbir sekolah.
+Semasa penciptaan, pentadbir merekodkan nama penuh, alamat e-mel, peranan
+(pentadbir, guru, atau ibu bapa), dan secara pilihan nombor telefon. Alamat
+e-mel menjadi pengenalan log masuk dan disimpan dalam perkhidmatan
+pengesahan. Pentadbir menetapkan kata laluan awal, atau sistem menjanakannya,
+dan menyerahkannya secara terus; tiada e-mel jemputan atau pengesahan
+dihantar. Pengguna tidak boleh menukar nama, e-mel, telefon, atau kata
+laluan mereka sendiri dalam aplikasi; mereka perlu meminta pentadbir sekolah.
+Akaun ibu bapa tidak memaparkan maklumat murid sehingga sekolah
+menghubungkan ibu bapa tersebut dengan anak mereka dalam rekod murid;
+seorang murid boleh dihubungkan dengan lebih daripada satu akaun ibu bapa.
 
 ## 3. Mengapa kami mengumpulnya
 
@@ -56,18 +70,21 @@ Kami menggunakan data peribadi hanya untuk tujuan ini:
 3. **Laporan**: menjana statistik untuk pengetua sekolah, guru, dan PIBG.
 4. **Keselamatan dan audit**: mengesan penyalahgunaan, menyiasat pertikaian, mematuhi kewajipan undang-undang.
 5. **Pematuhan**: menyimpan rekod yang dikehendaki oleh undang-undang pendidikan dan perlindungan-data Malaysia.
+6. **Anggaran penglibatan**: menganggar daripada kamera di dalam kelas sama ada murid kelihatan fokus atau tidak fokus semasa pelajaran, dan meringkaskan anggaran tersebut untuk guru anak dan pihak sekolah. Lihat Seksyen 8 di bawah.
 
 Kami **tidak** menggunakan data peribadi untuk:
 
 - Pemasaran atau pengiklanan.
 - Menjual atau menyewa kepada pihak ketiga.
-- Melatih model AI di luar penggunaan kehadiran sekolah, melainkan persetujuan nyata berasingan diberikan.
+- Melatih model AI di luar penggunaan kehadiran dan penglibatan sekolah, melainkan persetujuan nyata berasingan diberikan.
+
+Bacaan perasaan dan penglibatan tidak pernah digunakan untuk gred, rekod tingkah laku, atau sebarang keputusan tentang seorang anak.
 
 ## 4. Asas undang-undang
 
 Kami bergantung pada asas sah berikut di bawah PDPA 2010:
 
-- **Persetujuan**, diperoleh daripada ibu bapa atau penjaga sah untuk data biometrik [Seksyen 40 — persetujuan nyata untuk data peribadi sensitif].
+- **Persetujuan**, diperoleh daripada ibu bapa atau penjaga sah untuk data wajah anak dan untuk menganggar penglibatan (tumpuan dan perasaan) semasa pelajaran [Seksyen 40: persetujuan nyata untuk data peribadi sensitif]. Satu persetujuan meliputi kedua-dua penggunaan. Lihat Seksyen 8.
 - **Pelaksanaan kontrak**, untuk data bukan-biometrik yang diperlukan untuk menjalankan pendaftaran sekolah.
 - **Tugas undang-undang**, di mana undang-undang Malaysia mewajibkan kami menyimpan rekod tertentu (cth., Akta Pendidikan 1996).
 
@@ -89,6 +106,8 @@ Data peribadi disimpan dalam:
 - Pangkalan data yang dihoskan di **Supabase**, dengan pelayan terletak di rantau yang dipilih oleh sekolah (lalai: rantau terdekat dengan Malaysia).
 - Fail data tempatan pada mesin AI sekolah (komputer yang menjalankan pengecaman wajah) untuk embedding wajah semasa pengambilan kehadiran.
 
+Bacaan perasaan dan penglibatan disimpan dalam pangkalan data yang dihoskan yang sama, iaitu Supabase, seperti rekod murid yang lain. Tiada gambar daripada kamera disimpan: imej diproses dalam ingatan pada mesin AI sekolah sahaja, dan tiada gambar disimpan atau dihantar.
+
 ### Pemindahan rentas sempadan
 
 Sesetengah infrastruktur hosting mungkin terletak di luar Malaysia. Di bawah PDPA Seksyen 129 (sebagaimana dipinda pada 2024), kami memastikan pemindahan tersebut sama ada:
@@ -107,6 +126,7 @@ Kami menyimpan data hanya selama yang kami perlukan:
 |---|---|
 | Rekod murid (nama, tahun, kelas) | Semasa murid berdaftar, ditambah 7 tahun selepas mereka meninggalkan (peraturan arkib Akta Pendidikan) |
 | Rekod kehadiran | 7 tahun (kebolehterimaan di bawah Akta Keterangan 1950 Seksyen 90A-C) |
+| Bacaan perasaan dan penglibatan | Semasa murid berdaftar; dipadam apabila rekod murid dibuang, atau lebih awal atas permintaan |
 | Embedding wajah | Dipadamkan dalam tempoh 90 hari selepas murid meninggalkan sekolah, ATAU penarikan persetujuan, ATAU akhir tahun akademik — yang mana paling awal |
 | Catatan oleh guru | Semasa murid berdaftar, ditambah 1 tahun |
 | Log audit | 3 tahun |
@@ -124,7 +144,19 @@ Kami memproses data wajah **hanya** jika:
 2. Murid mempunyai alternatif bukan-biometrik jika ibu bapa menolak (panggilan-nama manual). **Menolak persetujuan tidak menjejaskan hak anak untuk bersekolah.**
 3. Embedding disimpan sebagai senarai nombor, bukan sebagai gambar.
 
-Anda boleh **menarik balik persetujuan pada bila-bila masa** melalui Portal Ibu Bapa. Apabila anda menarik balik, pihak sekolah akan membuang data wajah anak anda mengikut peraturan pengekalan dalam Seksyen 7. Anda boleh menyemak status penarikan balik dalam Portal Ibu Bapa pada bila-bila masa, dan mengingatkan pihak sekolah melalui titik hubungan dalam Seksyen 15 jika pembuangan belum dilakukan.
+Anda boleh **menarik balik persetujuan pada bila-bila masa** melalui Portal Ibu Bapa. Apabila anda menarik balik, penarikan balik itu direkodkan serta-merta: bacaan perasaan berhenti, dan wajah anak anda tidak boleh didaftarkan semula. Pentadbir sekolah kemudian membuang embedding wajah, mengikut peraturan pengekalan dalam Seksyen 7. Sebelum pembuangan itu, kamera mungkin masih mengecam anak anda, jadi kehadiran melalui kamera boleh diteruskan. Anda boleh menyemak status penarikan balik dalam Portal Ibu Bapa pada bila-bila masa, dan mengingatkan pihak sekolah melalui titik hubungan dalam Seksyen 15 jika pembuangan belum dilakukan.
+
+### Tentang bacaan perasaan
+
+Ketika kamera di dalam kelas berjalan semasa pelajaran, sistem menganggar, setiap 10 saat, sama ada setiap murid yang berdaftar kelihatan fokus atau tidak fokus, dan label perasaan daripada sepuluh label (contohnya, Happy, Neutral, atau Worried) yang kelihatan sesuai dengan wajah itu. Setiap bacaan turut merekodkan masa, label kelas, dan nilai keyakinan daripada model. Daripada bacaan ini, sistem membina ringkasan harian: nisbah masa fokus, tidak fokus, dan "tiada wajah" dalam hari itu, serta perasaan yang paling kerap pada hari itu. Ia juga membina skor risiko sepanjang 14 hari yang lalu, yang meletakkan murid dalam kategori rendah, pantau, atau tinggi. Ringkasan harian dan skor risiko masing-masing boleh mengeluarkan notis kepada guru kelas anak itu.
+
+Tujuannya ialah membantu sekolah menyedari lebih awal apabila seorang murid mungkin semakin tidak fokus, supaya guru dapat menindaklanjuti. Bacaan ini adalah anggaran, dan ia mungkin tidak tepat, contohnya apabila murid tidak kelihatan kepada kamera atau apabila beberapa wajah berada dalam pandangan pada satu masa.
+
+Bacaan perasaan dilihat oleh pentadbir sekolah, dan oleh guru untuk kelas yang dibenarkan sahaja. Ia tidak dipaparkan dalam Portal Ibu Bapa. Anda boleh bertanya mengenainya di bawah "Hak anda". Ia tidak pernah digunakan untuk gred, rekod tingkah laku, atau sebarang keputusan tentang seorang anak.
+
+Persetujuan dalam Notis Persetujuan Data Biometrik meliputi dua penggunaan wajah anak anda: kehadiran automatik, dan anggaran penglibatan ini. Ia satu persetujuan untuk kedua-duanya. Jika anda telah memberi persetujuan di bawah versi yang lebih awal, kami bertanya semula kepada anda. Sebelum anda menjawab, kehadiran melalui kamera diteruskan atas persetujuan asal anda, dan bacaan perasaan dihentikan sementara untuk anak anda.
+
+Jika anda menjawab "Tidak", atau jika anda menarik balik persetujuan, bacaan perasaan untuk anak anda berhenti, dan perubahan ini berkuat kuasa dalam masa kira-kira satu minit. Wajah anak anda tidak boleh didaftarkan semula. Pentadbir sekolah kemudian membuang embedding wajah. Sebelum itu dilakukan, kamera mungkin masih mengecam anak anda untuk kehadiran. Anak anda sentiasa boleh ditandakan hadir melalui panggilan nama.
 
 ## 9. Hak anda
 

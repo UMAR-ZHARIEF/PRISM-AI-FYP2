@@ -58,6 +58,14 @@ export default function ParentConsent() {
     };
   }, [studentId]);
 
+  // Decision A2: the stored answer was made under an older consent form
+  // version, so the parent must read the updated notice and confirm again.
+  // Legacy rows with no stored version count as older too.
+  const answerOnOlderVersion = Boolean(
+    currentConsent
+    && currentConsent.policy_version !== POLICY_VERSIONS.biometric,
+  );
+
   const handleLangSwitch = () => {
     const next = new URLSearchParams(params);
     if (lang === 'en') next.set('lang', 'bm');
@@ -213,6 +221,14 @@ export default function ParentConsent() {
           </p>
         )}
 
+        {answerOnOlderVersion && (
+          <p className="pc-current-note">
+            {lang === 'en'
+              ? 'Your current answer was given on an earlier version of this notice. Please read it again and confirm your choice.'
+              : 'Jawapan semasa anda diberikan di bawah versi notis yang lebih awal. Sila baca semula dan sahkan pilihan anda.'}
+          </p>
+        )}
+
         <label className={`pc-choice ${decision === 'yes' ? 'pc-choice-selected' : ''}`}>
           <input
             type="radio"
@@ -228,8 +244,8 @@ export default function ParentConsent() {
             </strong>
             <small>
               {lang === 'en'
-                ? "I have read the notice above. I give PRISM-AI explicit consent to capture, store, and use my child's face data for automated attendance."
-                : 'Saya telah membaca notis di atas. Saya memberi PRISM-AI persetujuan nyata untuk menangkap, menyimpan, dan menggunakan data wajah anak saya untuk kehadiran automatik.'}
+                ? "I have read the notice above. I give PRISM-AI explicit consent to capture, store, and use my child's face data for automated attendance, and to estimate my child's engagement (attention and feelings) during lessons."
+                : 'Saya telah membaca notis di atas. Saya memberi PRISM-AI persetujuan nyata untuk menangkap, menyimpan, dan menggunakan data wajah anak saya untuk kehadiran automatik, dan untuk menganggar penglibatan anak saya (tumpuan dan perasaan) semasa pelajaran.'}
             </small>
           </span>
         </label>

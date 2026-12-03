@@ -24,6 +24,12 @@ export default function LegalPage({ kind }) {
   const content = doc[lang];
   const otherLang = lang === 'en' ? 'bm' : 'en';
   const otherLabel = lang === 'en' ? 'Bahasa Malaysia' : 'English';
+  // Footer labels follow the page language; bm uses the short forms of the
+  // documents' own Malay titles (Terma Perkhidmatan / Dasar Privasi /
+  // Notis Persetujuan Biometrik).
+  const footerLabels = lang === 'en'
+    ? { terms: 'Terms', privacy: 'Privacy', biometric: 'Biometric Notice' }
+    : { terms: 'Terma', privacy: 'Privasi', biometric: 'Notis Biometrik' };
 
   const handleLangSwitch = () => {
     const next = new URLSearchParams(params);
@@ -90,11 +96,11 @@ export default function LegalPage({ kind }) {
       </article>
 
       <div className="legal-footer">
-        <Link to="/terms" className="pencil-link">Terms</Link>
+        <Link to="/terms" className="pencil-link">{footerLabels.terms}</Link>
         <span className="legal-sep">•</span>
-        <Link to="/privacy" className="pencil-link">Privacy</Link>
+        <Link to="/privacy" className="pencil-link">{footerLabels.privacy}</Link>
         <span className="legal-sep">•</span>
-        <Link to="/biometric-consent" className="pencil-link">Biometric Notice</Link>
+        <Link to="/biometric-consent" className="pencil-link">{footerLabels.biometric}</Link>
       </div>
     </div>
   );

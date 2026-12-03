@@ -1,9 +1,9 @@
-import { useState, useEffect, useMemo, useContext } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { Search, Plus, Upload, X, User, Grid3X3, List, CheckCircle, XCircle, Eye, Edit3, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
 import { classColors } from '../data/mockData';
 import { useToast } from '../components/Toast';
-import { useYear, ScopeContext } from '../layouts/dashboardContexts';
+import { useYear } from '../layouts/dashboardContexts';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import Pagination from '../components/Pagination';
 import useStudents from '../hooks/useStudents';
@@ -28,11 +28,11 @@ export default function Students() {
   const toast = useToast();
   const { profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
+  const isTeacher = profile?.role === 'teacher';
 
-  // Year context (safe fallback if context not yet available). The hook call
-  // is unconditional: outside the layout provider useYear() returns undefined
-  // (createContext default), never throws, so the fallback is a value check.
-  const { selectedYear } = useYear() || { selectedYear: null };
+  // Year context
+  const yearCtx = useYear();
+  const selectedYear = yearCtx?.selectedYear ?? null;
 
   const [search, setSearch] = useState('');
   const [filterClass, setFilterClass] = useState('all');
@@ -67,14 +67,32 @@ export default function Students() {
   const [studentToDelete, setStudentToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Real class sections for teacher scoping
+  const { classSections: allMySections } = useClassSections();
+  const teacherClassSections = useMemo(() => {
+    if (!isTeacher) return [];
+    return allMySections || [];
+  }, [isTeacher, allMySections]);
+  const teacherYears = useMemo(() => {
+    return Array.from(new Set(teacherClassSections.map(s => s.year_num)));
+  }, [teacherClassSections]);
+  const teacherClassName = teacherClassSections.map(s => `Year ${s.year_num} ${s.name}`).join(', ');
+
   // Sync filterYear when global selectedYear changes, during render via the
   // guarded state-mirror pattern instead of an effect (per
-  // react-hooks/set-state-in-effect). Initial state already matches the
-  // selectedYear mapping, so the old mount-run reset was a no-op.
+  // react-hooks/set-state-in-effect).
   const [prevSelectedYear, setPrevSelectedYear] = useState(selectedYear);
   if (prevSelectedYear !== selectedYear) {
     setPrevSelectedYear(selectedYear);
-    setFilterYear(selectedYear ? String(selectedYear) : 'all');
+    if (isTeacher && teacherYears.length > 0) {
+      if (selectedYear && teacherYears.includes(selectedYear)) {
+        setFilterYear(String(selectedYear));
+      } else {
+        setFilterYear('all');
+      }
+    } else {
+      setFilterYear(selectedYear ? String(selectedYear) : 'all');
+    }
   }
 
   // Load students from Supabase. When filterYear === 'all', pass undefined so the hook returns all years.
@@ -170,38 +188,6 @@ export default function Students() {
   // Real class sections scoped to the active year filter: drives the Classes stat and the class filter.
   const filterYearNumber = filterYear === 'all' ? undefined : Number(filterYear);
   const { classSections: filterClassSections } = useClassSections({ year: filterYearNumber });
-
-  // All-year section list for the F1 year-filter scope below (the topbar's
-  // visibleYears pattern needs homerooms from every year, which the
-  // year-filtered list above cannot show).
-  const { classSections: allYearSections } = useClassSections();
-
-  // F1: the toolbar year filter offers the same years as the topbar picker —
-  // a homeroom teacher sees only the years their classes belong to; admins
-  // (and teachers with no homerooms) keep the full list. Mirrors
-  // DashboardLayout's visibleYears. The add/edit form picker keeps the full
-  // list on purpose: student creation is admin-only.
-  const filterYearOptions = useMemo(() => {
-    if (profile?.role !== 'teacher') return yearOptions || [];
-    const mine = new Set(
-      (allYearSections || [])
-        .filter(s => s.homeroom_teacher_id === profile?.id)
-        .map(s => s.year_num)
-        .filter(y => y != null)
-    );
-    if (mine.size === 0) return yearOptions || [];
-    return (yearOptions || []).filter(y => mine.has(y.year_num));
-  }, [yearOptions, allYearSections, profile?.id]);
-
-  // F2-sibling (mirrors Reports.jsx): when the shared layout scope narrows
-  // the teacher to their homerooms, the header badge says "My Classes"
-  // instead of the misleading "All Years".
-  const scopeCtx = useContext(ScopeContext) || {};
-  const myHomeroomCount = useMemo(
-    () => (allYearSections || []).filter(s => s.homeroom_teacher_id === profile?.id).length,
-    [allYearSections, profile?.id]
-  );
-  const scopedToMine = (scopeCtx.scope || 'all') === 'mine' && myHomeroomCount > 0;
 
   // Real face-enrollment status from the AI bridge (shared hook, polls every 30s).
   // loading/error tell us whether the set is authoritative: while the Express
@@ -482,12 +468,15 @@ export default function Students() {
           <h1>
             <span className="word k">Student</span>{' '}
             <span className="word y">Management</span>
-            {/* F2-sibling: badge mirrors the actual scope, like Reports.jsx. */}
-            {selectedYear
-              ? <span className="year-badge">Year {selectedYear}</span>
-              : scopedToMine
-                ? <span className="year-badge">My Classes</span>
-                : <span className="year-badge year-badge-all">All Years</span>}
+            {isTeacher && teacherClassName ? (
+              <span className="year-badge">
+                {teacherClassSections.length > 1 ? `Classes (${teacherClassSections.length}): ${teacherClassName}` : `Class: ${teacherClassName}`}
+              </span>
+            ) : selectedYear ? (
+              <span className="year-badge">Year {selectedYear}</span>
+            ) : (
+              <span className="year-badge year-badge-all">All Years</span>
+            )}
           </h1>
         </div>
         <div className="header-actions">
@@ -527,22 +516,25 @@ export default function Students() {
             <input className="search-input search-input-padded" placeholder="Search student..." value={search} onChange={e => setSearch(e.target.value)} />
           </div>
           <div className="toolbar-filters">
-            <select className="search-input filter-class" value={filterClass} onChange={e => setFilterClass(e.target.value)}>
-              <option value="all">All Classes</option>
-              {/* Class names repeat across years in class_sections — offer each once. */}
-              {[...new Set(filterClassSections.map(c => c.name))].map(name => <option key={name} value={name}>{name}</option>)}
-            </select>
-            <select className="search-input filter-face" value={filterYear} onChange={e => setFilterYear(e.target.value)}>
-              <option value="all">All Years</option>
-              {filterYearOptions.map(y => <option key={y.year_num} value={y.year_num}>Year {y.year_num}</option>)}
-            </select>
+            {(!isTeacher || teacherClassSections.length > 1) && (
+              <select className="search-input filter-class" value={filterClass} onChange={e => setFilterClass(e.target.value)}>
+                <option value="all">{isTeacher ? 'All My Classes' : 'All Classes'}</option>
+                {filterClassSections.map(c => <option key={c.id} value={c.name}>{!selectedYear && c.year_num ? `Y${c.year_num} ` : ''}{c.name}</option>)}
+              </select>
+            )}
+            {!isTeacher && (
+              <select className="search-input filter-face" value={filterYear} onChange={e => setFilterYear(e.target.value)}>
+                <option value="all">All Years</option>
+                {yearOptions.map(y => <option key={y.year_num} value={y.year_num}>Year {y.year_num}</option>)}
+              </select>
+            )}
             <select className="search-input filter-face" value={filterFace} onChange={e => setFilterFace(e.target.value)}>
               <option value="all">All Face Status</option>
               <option value="registered">Registered</option>
               <option value="not">Not Registered</option>
             </select>
-            <button className={`btn btn-icon ${viewMode === 'grid' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setViewMode('grid')}><Grid3X3 size={16} /></button>
-            <button className={`btn btn-icon ${viewMode === 'table' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setViewMode('table')}><List size={16} /></button>
+            <button className={`btn btn-icon student-view-toggle ${viewMode === 'grid' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setViewMode('grid')} aria-label="Grid view" aria-pressed={viewMode === 'grid'}><Grid3X3 size={16} /></button>
+            <button className={`btn btn-icon student-view-toggle ${viewMode === 'table' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setViewMode('table')} aria-label="List view" aria-pressed={viewMode === 'table'}><List size={16} /></button>
           </div>
         </div>
       </div>

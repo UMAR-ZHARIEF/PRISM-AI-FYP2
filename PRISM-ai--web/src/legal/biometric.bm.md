@@ -1,8 +1,8 @@
 # Notis Persetujuan Data Biometrik
 
-**Versi 1.0.0 — Berkuat kuasa dari 19 Mei 2026**
+**Versi 1.1.0, berkuat kuasa dari 24 November 2026**
 
-Notis ini meminta anda, sebagai ibu bapa atau penjaga sah, sama ada anda bersetuju kepada PRISM-AI memproses data wajah anak anda untuk kehadiran automatik.
+Notis ini meminta anda, sebagai ibu bapa atau penjaga sah, sama ada anda bersetuju kepada PRISM-AI memproses data wajah anak anda untuk dua tujuan: kehadiran automatik, dan menganggar penglibatan anak anda (tumpuan dan perasaan) semasa pelajaran.
 
 Anda boleh menjawab **Ya** atau **Tidak**. Mana-mana pilihan adalah baik. **Menolak tidak menjejaskan hak anak anda untuk bersekolah** — kami akan menggunakan kaedah kehadiran manual sebaliknya (guru memanggil nama setiap kanak-kanak).
 
@@ -16,11 +16,15 @@ Kerana anak anda berusia di bawah 18 tahun, hanya **anda, ibu bapa atau penjaga 
 
 ## 2. Apakah "data wajah"
 
-Apabila anak anda berdiri di hadapan kamera kehadiran sekolah, AI **tidak** menyimpan gambar. Sebaliknya, ia menukar imej kepada senarai 512 nombor ("embedding wajah") yang menerangkan geometri wajah anak anda — seperti cap jari unik, tetapi diperbuat daripada nombor.
+Apabila anak anda berada di hadapan kamera di dalam kelas, AI **tidak** menyimpan gambar. Sebaliknya, ia menukar imej kepada senarai 512 nombor ("embedding wajah") yang menerangkan geometri wajah anak anda — seperti cap jari unik, tetapi diperbuat daripada nombor.
 
 Nombor-nombor ini kemudian dibandingkan dengan embedding semua murid yang berdaftar untuk mengenal pasti anak anda.
 
 **Kami tidak menyimpan gambar asal.** Hanya senarai nombor.
+
+**Semasa pelajaran, kamera di dalam kelas juga menganggar perasaan pada wajah anak anda.** Semasa kamera berjalan, ia melihat wajah anak anda kira-kira setiap 10 saat dan mencatatkan satu perkataan bagi perasaan yang dilihatnya (contohnya: Happy, Neutral, atau Sad). Setiap kali ia melihat, kami menyimpan rekod pendek: murid yang mana satu, perkataan perasaan, sama ada anak anda kelihatan fokus, nilai keyakinan daripada model, masa, dan nama kelas. Kami tidak menyimpan sebarang gambar.
+
+Perkataan perasaan ini adalah anggaran. Ia mungkin tidak tepat.
 
 ## 3. Apa yang akan kami lakukan dengannya
 
@@ -29,7 +33,8 @@ Jika anda bersetuju, kami akan:
 1. Menangkap wajah anak anda sekali semasa pendaftaran (di pejabat sekolah, dengan kehadiran anda jika diminta).
 2. Menjana embedding daripada tangkapan tersebut.
 3. Menyimpan embedding dalam fail data sebelah-pelayan pada mesin AI sekolah.
-4. Menggunakannya untuk menanda anak anda hadir apabila mereka berjalan melepasi kamera kehadiran sekolah.
+4. Menggunakannya untuk menanda anak anda hadir semasa pelajaran di dalam kelas.
+5. Semasa pelajaran, menganggar tahap penglibatan anak anda, dan menyimpan ringkasan hariannya. Guru anak anda dan pentadbir sekolah boleh melihat anggaran ini.
 
 Kami **tidak** akan:
 
@@ -37,6 +42,7 @@ Kami **tidak** akan:
 - Berkongsi dengan pihak ketiga (selain pemproses awan Supabase, yang memegang pangkalan data di bawah kontrak).
 - Menggunakannya untuk mengenal pasti anak anda dalam mana-mana foto di luar pengambilan kehadiran.
 - Melatih model AI untuk kegunaan komersial.
+- Menggunakan anggaran perasaan untuk gred, rekod tingkah laku, atau sebarang keputusan tentang anak anda.
 
 ## 4. Berapa lama kami menyimpannya
 
@@ -48,6 +54,8 @@ Kami akan memadamkan embedding apabila **mana-mana** daripada ini berlaku, yang 
 
 Apabila kami memadam, nombor dibuang daripada fail data pada mesin AI sekolah.
 
+**Anggaran perasaan disimpan secara berasingan daripada data wajah anak anda.** Kami menyimpannya selagi anak anda berdaftar dengan sekolah. Ia dipadam apabila rekod anak anda dibuang daripada sistem sekolah. Anda juga boleh meminta kami memadamkannya lebih awal, pada bila-bila masa, menggunakan titik hubungan dalam Seksyen 10.
+
 ## 5. Hak anda untuk menarik balik
 
 Anda boleh menarik balik persetujuan **pada bila-bila masa, untuk sebarang sebab, tanpa penjelasan**. Untuk menarik balik:
@@ -58,9 +66,11 @@ Anda boleh menarik balik persetujuan **pada bila-bila masa, untuk sebarang sebab
 
 Kami akan:
 
-- Berhenti menggunakan wajah anak anda untuk kehadiran serta-merta.
-- Membuang data wajah mengikut peraturan pengekalan dalam Seksyen 4.
-- Menukar anak anda kepada kehadiran manual.
+- Merekodkan penarikan balik anda serta-merta. Anggaran perasaan untuk anak anda berhenti, dan perubahan ini berkuat kuasa dalam masa kira-kira satu minit.
+- Menyekat sebarang pendaftaran baharu wajah anak anda.
+- Membuang data wajah anak anda daripada mesin AI sekolah. Pentadbir sekolah melakukan ini secara manual, jadi ia tidak berlaku secara automatik.
+
+Sebelum pentadbir membuang data wajah tersebut, kamera mungkin masih mengecam anak anda semasa pengambilan kehadiran. Anak anda sentiasa boleh ditandakan hadir melalui panggilan nama. Anda boleh meminta sekolah membuang data wajah lebih awal, menggunakan titik hubungan dalam Seksyen 10.
 
 Anda boleh menyemak status penarikan balik dalam Portal Ibu Bapa pada bila-bila masa. Jika data wajah belum dibuang, sila ingatkan pihak sekolah melalui titik hubungan dalam Seksyen 10.
 
@@ -70,7 +80,7 @@ Anda boleh menyemak status penarikan balik dalam Portal Ibu Bapa pada bila-bila 
 
 Anda boleh memilih **"Tidak"** di bawah. Jika anda begitu:
 
-- Kami tidak akan menangkap atau menyimpan sebarang data wajah untuk anak anda.
+- Kami tidak akan menangkap atau menyimpan sebarang data wajah untuk anak anda, dan kami tidak akan merekodkan sebarang anggaran perasaan untuk anak anda.
 - Anak anda akan ditanda hadir menggunakan kehadiran manual (guru memanggil nama setiap murid).
 - Ini **tidak** akan menjejaskan markah, rekod tingkah laku, kedudukan sekolah, atau sebarang perkara lain anak anda.
 
@@ -123,13 +133,15 @@ Untuk aduan bebas:
 
 ---
 
+**Jika anda pernah menjawab Ya sebelum ini, sila baca Notis ini sekali lagi.** Notis ini kini meliputi penggunaan kedua data wajah anak anda: menganggar penglibatan (tumpuan dan perasaan) semasa pelajaran. Sila baca dan jawab sekali lagi. Sebelum anda menjawab, kehadiran melalui kamera diteruskan untuk anak anda atas jawapan "Ya" terdahulu anda, dan bacaan perasaan dihentikan sementara untuk anak anda. Jika anda menjawab Tidak, langkah dalam Seksyen 5 terpakai.
+
 ## Keputusan anda
 
 > Sila pilih satu pilihan di bawah.
 
-**○ Ya, saya bersetuju.** Saya adalah ibu bapa atau penjaga sah anak yang dinamakan. Saya telah membaca dan memahami Notis ini. Saya memberi PRISM-AI persetujuan nyata untuk menangkap, menyimpan, dan menggunakan data wajah anak saya untuk kehadiran automatik, sebagaimana diterangkan di atas. Saya memahami bahawa saya boleh menarik balik persetujuan ini pada bila-bila masa.
+**○ Ya, saya bersetuju.** Saya adalah ibu bapa atau penjaga sah anak yang dinamakan. Saya telah membaca dan memahami Notis ini. Saya memberi PRISM-AI persetujuan nyata untuk menangkap, menyimpan, dan menggunakan data wajah anak saya untuk kehadiran automatik, dan untuk menganggar penglibatan anak saya (tumpuan dan perasaan) semasa pelajaran, sebagaimana diterangkan di atas. Saya memahami bahawa saya boleh menarik balik persetujuan ini pada bila-bila masa.
 
-**○ Tidak, saya tidak bersetuju.** Sila tanda kehadiran anak saya secara manual (guru memanggil nama). Hak anak saya untuk bersekolah tidak terjejas. Saya memahami bahawa saya boleh menukar keputusan ini kemudian.
+**○ Tidak, saya tidak bersetuju.** Sila tanda kehadiran anak saya secara manual (guru memanggil nama). Tiada anggaran perasaan akan direkodkan untuk anak saya. Hak anak saya untuk bersekolah tidak terjejas. Saya memahami bahawa saya boleh menukar keputusan ini kemudian.
 
 ---
 
