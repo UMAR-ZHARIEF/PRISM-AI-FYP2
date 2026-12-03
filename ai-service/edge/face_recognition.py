@@ -140,6 +140,15 @@ EMOTION_CONF_THRESHOLD = 0.15   # min YOLO score to keep an emotion box
 EMOTION_NMS_IOU = 0.45          # NMS overlap threshold for emotion boxes
 FACE_CROP_PADDING = 30          # px of context added around each face crop
 
+# Head-turn gate for the emotion model. best_v2 has no "can't tell" class, so
+# a side-on face is forced into one of its 10 emotions — measured 2026-12-03
+# on the UGREEN webcam: 20 of 23 turned frames came out disengaged (18 Sad)
+# while the subject held a neutral face. A face whose head-turn ratio (see
+# head_turn_ratio) exceeds this gets NO emotion: gray box, null emotion in the
+# payload, and the server records no engagement sample for it. 0.25 was set
+# by eye from that session, not tuned.
+HEAD_TURN_MAX = 0.25
+
 # ONNX export of the YOLOv8 emotion detector (built from best_v2.pt by the
 # model-export lane; best_v2.pt lives next to this script).
 EMOTION_MODEL_PATH = Path(__file__).parent / "best_v2.onnx"
@@ -176,6 +185,33 @@ def engagement_state_for(emotion):
     if key in DISENGAGED_EMOTIONS:
         return "disengaged"
     return None
+
+
+def head_turn_ratio(kps):
+    """How far the head is turned sideways, from SCRFD's 5 keypoints.
+
+    kps rows: left eye, right eye, nose, left mouth, right mouth (x, y).
+    Returns |nose_x - eye_midpoint_x| / eye_distance_x: ~0 facing the camera,
+    growing as the head turns (the nose slides toward one eye while the eyes
+    close up in projection). None when keypoints are missing or degenerate,
+    so callers fail open and still classify the face.
+    """
+    if kps is None:
+        return None
+    kps = np.asarray(kps, dtype=np.float32)
+    if kps.shape[0] < 3:
+        return None
+    eye_dist = abs(float(kps[1][0]) - float(kps[0][0]))
+    if eye_dist < 1.0:
+        return None
+    eye_mid_x = (float(kps[0][0]) + float(kps[1][0])) / 2.0
+    return abs(float(kps[2][0]) - eye_mid_x) / eye_dist
+
+
+def is_head_turned(kps, max_ratio=HEAD_TURN_MAX):
+    """True when the face is turned too far for a trustworthy emotion read."""
+    ratio = head_turn_ratio(kps)
+    return ratio is not None and ratio > max_ratio
 
 
 def engagement_color(engagement_state):
@@ -834,6 +870,8 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event)
                 "similarity": sim_score,
                 "student_uuid": student_uuid,
                 "det_score": det_score,
+                # Turned faces skip the emotion model (see HEAD_TURN_MAX).
+                "head_turned": is_head_turned(getattr(face, "kps", None)),
                 # Emotion fields default to None; filled from the face's
                 # own crop classification below.
                 "emotion": None,
@@ -871,6 +909,9 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event)
         if emotion_engine is not None and now - last_emotion_time >= EMOTION_INTERVAL:
             fresh_emotions = []
             for entry in results:
+                if entry["head_turned"]:
+                    fresh_emotions.append(None)  # don't let the model guess
+                    continue
                 face_crop = crop_face_with_padding(frame, entry["bbox"])
                 try:
                     fresh_emotions.append(emotion_engine.classify_face(face_crop))
@@ -881,7 +922,9 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event)
             last_emotion_time = now
         for idx, entry in enumerate(results):
             cached = last_emotions[idx] if idx < len(last_emotions) else None
-            if cached is not None:
+            # A face that turned since the last emotion pass must not keep
+            # showing the label it had while facing the camera.
+            if cached is not None and not entry["head_turned"]:
                 emotion, conf = cached
                 entry["emotion"] = emotion
                 entry["emotion_confidence"] = conf
@@ -914,7 +957,7 @@ def draw_face_result(frame, entry):
     """Draw bounding box, name, and scores for one cached recognition result.
 
     Box color encodes engagement: green = attentive, red = disengaged,
-    gray = no emotion attached (model missing or no crop classified yet).
+    gray = no emotion attached (model missing, no crop classified yet, or head turned).
     """
     bbox = np.asarray(entry["bbox"])
     x1, y1, x2, y2 = bbox.astype(int)
@@ -943,6 +986,8 @@ def draw_face_result(frame, entry):
     if emotion:
         conf_text = f" ({emotion_conf:.2f})" if emotion_conf is not None else ""
         below += f" | {emotion}{conf_text}"
+    elif entry.get("head_turned"):
+        below += " | Head turned"
     cv2.putText(frame, below, (x1, y2 + 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
 

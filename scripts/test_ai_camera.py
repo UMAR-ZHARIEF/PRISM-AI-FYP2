@@ -28,6 +28,7 @@ from face_recognition import (
     engagement_state_for,
     engagement_color,
     init_face_app,
+    is_head_turned,
     load_enrolled_students,
     match_face,
     EMOTION_MODEL_PATH,
@@ -105,12 +106,20 @@ def run_test(camera_idx=1, num_frames=15, output_image_path="test_camera_result.
                 enrolled_uuids=enrolled_uuids,
             )
 
-            face_crop = crop_face_with_padding(frame, bbox)
-            emotion_res = emotion_model.classify_face(face_crop)
+            # Same head-turn gate as the live service: no emotion guess
+            # for a side-on face.
+            if is_head_turned(getattr(face, "kps", None)):
+                emotion_res = None
+                head_turned = True
+            else:
+                face_crop = crop_face_with_padding(frame, bbox)
+                emotion_res = emotion_model.classify_face(face_crop)
+                head_turned = False
             if emotion_res:
                 emotion, emotion_conf = emotion_res
             else:
-                emotion, emotion_conf = "Unknown", 0.0
+                emotion = "HeadTurned" if head_turned else "Unknown"
+                emotion_conf = 0.0
 
             eng_state = engagement_state_for(emotion)
             color = engagement_color(eng_state)
