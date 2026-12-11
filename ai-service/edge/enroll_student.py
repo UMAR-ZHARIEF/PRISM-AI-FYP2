@@ -97,6 +97,37 @@ def add_student(db, name, class_name, embedding, student_uuid=None):
     return student_id
 
 
+def _norm_name(name):
+    return (name or "").strip().lower()
+
+
+def find_existing_entry(students, name, student_uuid=None):
+    """Return the stored entry this enrollment should replace, or None.
+
+    With a Supabase UUID (the server always passes --student-id), match on
+    student_uuid first. Fall back to the name ONLY for a legacy entry that
+    has no UUID link yet (it gets linked on overwrite), so enrolling one
+    child can never overwrite a namesake who is linked to a different UUID.
+    Same rule as POST /api/ai/enroll/complete in server.js.
+
+    Without a UUID (manual CLI run), match on the name as before.
+    """
+    target = _norm_name(name)
+    if student_uuid:
+        for student in students:
+            if student.get("student_uuid") == student_uuid:
+                return student
+        for student in students:
+            if (not student.get("student_uuid")
+                    and _norm_name(student.get("name")) == target):
+                return student
+        return None
+    for student in students:
+        if _norm_name(student.get("name")) == target:
+            return student
+    return None
+
+
 # ── Enrollment Logic ─────────────────────────────────────────────────────────
 
 def capture_embeddings(app, camera_index=0, num_captures=5, delay_between=1.0,
@@ -285,11 +316,7 @@ def main():
     # prompt died with EOFError — replaced by the explicit --overwrite flag,
     # and failing fast here means no camera window ever opens just to refuse.
     db = load_database()
-    existing = None
-    for student in db["students"]:
-        if student["name"].lower() == args.name.lower():
-            existing = student
-            break
+    existing = find_existing_entry(db["students"], args.name, args.student_id)
 
     if existing and not args.overwrite:
         print(f"[FAILED] Student '{args.name}' is already enrolled (ID: {existing['id']}).")
