@@ -31,8 +31,8 @@
 // the ai_models deployed_at ladder ends at the anchor.
 //
 // Required env: SUPABASE_URL, SUPABASE_SECRET_KEY (falls back to
-// SUPABASE_SERVICE_KEY for backward compat). Optional: STAFF_PASSWORD
-// (default 'Welcome123!'), ANCHOR_DATE (YYYY-MM-DD, defaults to the
+// SUPABASE_SERVICE_KEY for backward compat). Required: STAFF_PASSWORD
+// (no default; set it yourself). Optional: ANCHOR_DATE (YYYY-MM-DD, defaults to the
 // most recent weekday).
 // =====================================================================
 
@@ -49,8 +49,12 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SECRET_KEY =
   process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_KEY;
-const STAFF_PASSWORD = process.env.STAFF_PASSWORD || 'Welcome123!';
+const STAFF_PASSWORD = process.env.STAFF_PASSWORD;
 
+if (!STAFF_PASSWORD) {
+  console.error('ERROR: STAFF_PASSWORD is not set. Choose a password for the seeded staff accounts and export it.');
+  process.exit(1);
+}
 if (!SUPABASE_URL) {
   console.error(
     'ERROR: SUPABASE_URL is not set. Export your Supabase project URL, e.g. "https://abc123.supabase.co".'
@@ -937,7 +941,7 @@ async function stepK_auditLogs(staffMap) {
 async function main() {
   console.log('PRISM-AI mock-data migration starting');
   console.log(`  url:            ${SUPABASE_URL}`);
-  console.log(`  staff password: ${STAFF_PASSWORD}`);
+  console.log("  staff password: the STAFF_PASSWORD you set (not printed)");
   console.log(`  mock anchor:    ${MOCK_TODAY}`);
   console.log(`  anchor date:    ${ANCHOR}`);
   console.log(

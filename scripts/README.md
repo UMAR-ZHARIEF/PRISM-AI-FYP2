@@ -27,7 +27,7 @@ unique constraint).
 | `SUPABASE_URL`         | yes      | Your project URL, e.g. `https://abc123.supabase.co`.                                                                                                                                                                           |
 | `SUPABASE_SECRET_KEY`  | yes\*    | The new dashboard name for what used to be the `service_role` key. Find it under **Project Settings → API → "Secret key"**. Format starts with `sb_secret_…`. If the dashboard still uses the older naming, look for the `service_role` key marked **secret**. |
 | `SUPABASE_SERVICE_KEY` | yes\*    | Fallback name if your tooling still uses the old variable. The script reads this if `SUPABASE_SECRET_KEY` is unset.                                                                                                                                            |
-| `STAFF_PASSWORD`       | no       | Shared temporary password for admin / teacher / assistant accounts. Defaults to `Welcome123!`. Staff change it on first login.                                                                                                                                |
+| `STAFF_PASSWORD`       | no       | Shared temporary password for admin / teacher / assistant accounts. Has a built-in default (see password manager). Staff change it on first login.                                                                                                                                |
 | `ANCHOR_DATE`          | no       | `YYYY-MM-DD` override for the date all seeded data is re-anchored to. Defaults to the most recent weekday on-or-before today (local time). See **Re-anchoring** below.                                                                                        |
 
 \* Exactly one of `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_KEY` must be set.
@@ -52,7 +52,7 @@ node migrate-mock-data.mjs
 ```powershell
 $env:SUPABASE_URL = "https://YOUR_REF.supabase.co"
 $env:SUPABASE_SECRET_KEY = "sb_secret_..."
-$env:STAFF_PASSWORD = "Welcome123!"   # optional
+$env:STAFF_PASSWORD = "<see password manager>"   # optional
 node migrate-mock-data.mjs
 ```
 
@@ -61,7 +61,7 @@ node migrate-mock-data.mjs
 ```sh
 export SUPABASE_URL="https://YOUR_REF.supabase.co"
 export SUPABASE_SECRET_KEY="sb_secret_..."
-export STAFF_PASSWORD="Welcome123!"   # optional
+export STAFF_PASSWORD="<see password manager>"   # optional
 node migrate-mock-data.mjs
 ```
 
@@ -72,7 +72,7 @@ manually before running, e.g.:
 # scripts/.env
 SUPABASE_URL=https://YOUR_REF.supabase.co
 SUPABASE_SECRET_KEY=sb_secret_...
-STAFF_PASSWORD=Welcome123!
+STAFF_PASSWORD=<see password manager>
 ```
 
 ```sh

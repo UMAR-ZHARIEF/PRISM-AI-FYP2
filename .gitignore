@@ -39,3 +39,5 @@ ai-service/edge/enrolled_students.json
 # Mac/Windows OS files
 .DS_Store
 Thumbs.db
+
+.playwright-mcp/

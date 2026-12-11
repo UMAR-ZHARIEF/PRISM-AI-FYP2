@@ -20,7 +20,7 @@ During this session, we completed the following major milestones:
    - Spun up React + Vite dev server on port `5173`.
    - Verified Python edge environment and DirectX 12 GPU acceleration (`DmlExecutionProvider`).
 5. **Staff & Teacher Authentication**:
-   - Extracted and verified teacher accounts and passwords (`Welcome123!`).
+   - Extracted and verified teacher accounts and passwords (`<see password manager>`).
 6. **Database Randomization of Class-Teacher Assignments**:
    - Built [`scripts/randomize-classes.cjs`](file:///d:/AG%20folder/Projects/PRISM-AI/scripts/randomize-classes.cjs).
    - Randomly shuffled and assigned unique teachers to all 30 class sections in Supabase.
@@ -33,14 +33,14 @@ During this session, we completed the following major milestones:
 
 | Role | Name | Email | Password | Assigned Class |
 |---|---|---|---|---|
-| **Admin** | Admin Hafiz | `hafiz@prismai.edu` | `Welcome123!` | System Administrator |
-| **Teacher** | Cikgu Rubiah | `rubiah@prismai.edu` | `Welcome123!` | Year 1 Bestari |
-| **Teacher** | Cikgu Fauziah | `fauziah@prismai.edu` | `Welcome123!` | Year 1 Bijak |
-| **Teacher** | Cikgu Jamilah | `jamilah@prismai.edu` | `Welcome123!` | Year 1 Cerdas |
-| **Teacher** | Cikgu Sharifah | `sharifah@prismai.edu` | `Welcome123!` | Year 1 Cerdik |
-| **Teacher** | Cikgu Kamarul | `kamarul@prismai.edu` | `Welcome123!` | Year 1 Pandai |
+| **Admin** | Admin Hafiz | `hafiz@prismai.edu` | `<see password manager>` | System Administrator |
+| **Teacher** | Cikgu Rubiah | `rubiah@prismai.edu` | `<see password manager>` | Year 1 Bestari |
+| **Teacher** | Cikgu Fauziah | `fauziah@prismai.edu` | `<see password manager>` | Year 1 Bijak |
+| **Teacher** | Cikgu Jamilah | `jamilah@prismai.edu` | `<see password manager>` | Year 1 Cerdas |
+| **Teacher** | Cikgu Sharifah | `sharifah@prismai.edu` | `<see password manager>` | Year 1 Cerdik |
+| **Teacher** | Cikgu Kamarul | `kamarul@prismai.edu` | `<see password manager>` | Year 1 Pandai |
 
-*(All staff accounts share the default temporary password: `Welcome123!`)*
+*(All staff accounts share the default temporary password: `<see password manager>`)*
 
 ---
 
