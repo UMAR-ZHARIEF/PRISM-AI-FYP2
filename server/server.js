@@ -31,6 +31,22 @@ const { probeMjpegStream } = require('./streamReadiness');
 const app = express();
 const PORT = Number(process.env.PORT);
 
+// Camera source passed as --camera to both the recognition script and the
+// enrollment script. One value for both so enrolment and recognition always
+// open the same camera. May be a device index ('0') or an RTSP URL that
+// carries credentials — never log it raw; use maskCameraSource().
+const CAMERA_SOURCE = process.env.CAMERA_INDEX || '0';
+
+// Hide RTSP credentials: mask everything between '://' and the LAST '@'
+// (passwords may themselves contain '@').
+function maskCameraSource(source) {
+  const s = String(source);
+  const schemeEnd = s.indexOf('://');
+  const at = s.lastIndexOf('@');
+  if (schemeEnd === -1 || at <= schemeEnd) return s;
+  return `${s.slice(0, schemeEnd + 3)}***${s.slice(at)}`;
+}
+
 // Middleware
 app.use(cors());
 // Browser-enrollment frames (Phase 1) arrive as base64 JPEG data URLs, which
@@ -903,7 +919,10 @@ async function persistEngagementBatch(detections, classroomId, dateStr) {
   const sampled = new Map(); // student_id -> resolved students row
   try {
     for (const det of detections) {
-      if (!det || !det.emotion) continue;
+      // A looking-away sample has engagement_state but no emotion (the
+      // edge AI sends emotion null rather than a guessed one); keep it so
+      // its disengaged time still counts. Needs migration 0016.
+      if (!det || (!det.emotion && !det.engagement_state)) continue;
       const student = await resolveEngagementStudent(det);
       if (!student || sampled.has(student.id)) continue;
       sampled.set(student.id, student);
@@ -912,7 +931,7 @@ async function persistEngagementBatch(detections, classroomId, dateStr) {
         .insert({
           student_id: student.id,
           date: dateStr,
-          emotion: det.emotion,
+          emotion: det.emotion || null,
           engagement_state: det.engagement_state || 'attentive',
           confidence: det.emotion_confidence || null,
           classroom_id: classroomId || null,
@@ -969,8 +988,45 @@ app.get('/api/health', (req, res) => {
 
 // GET: Fetch all live data (for React dashboard polling). Staff-only:
 // parents must not see the school-wide live feed.
-app.get('/api/attendance', requireStaff, (req, res) => {
-  res.json(liveData);
+//
+// The in-memory rows only record what the camera saw, so a teacher's manual
+// mark made afterwards (e.g. 'absent' for a child who walked past the camera
+// and went home) would never reach the live feed. The attendance_records row
+// is the source of truth (the AI insert never overwrites an existing row;
+// the teacher's upsert always does), so each row's status is overlaid with
+// today's database status before it is served. If the lookup fails the raw
+// camera rows are still returned, flagged statusFromDb: false.
+app.get('/api/attendance', requireStaff, async (req, res) => {
+  resetIfNewDay();
+  const rows = liveData.attendanceToday.map((r) => ({ ...r }));
+  // Only well-formed UUIDs: one malformed payload id would fail the whole
+  // .in() query and drop the overlay for every row.
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const idOf = (r) => [r.dbStudentId, r.studentUuid].find((v) => UUID_RE.test(String(v || '')));
+  const ids = [...new Set(rows.map(idOf).filter(Boolean))];
+  if (supabase && ids.length > 0) {
+    try {
+      const { data: records, error } = await supabase
+        .from('attendance_records')
+        .select('student_id, status, marked_by')
+        .eq('date', currentDay)
+        .in('student_id', ids);
+      if (error) throw error;
+      const byStudent = new Map((records || []).map((rec) => [rec.student_id, rec]));
+      for (const row of rows) {
+        const rec = byStudent.get(idOf(row));
+        if (!rec) continue;
+        row.cameraStatus = row.status;
+        row.status = rec.status;
+        row.manualMark = rec.marked_by != null; // set by a teacher, not the AI
+        row.statusFromDb = true;
+      }
+    } catch (e) {
+      console.warn('[live feed] attendance_records overlay failed:', e?.message || e);
+      rows.forEach((r) => { r.statusFromDb = false; });
+    }
+  }
+  res.json({ ...liveData, attendanceToday: rows });
 });
 
 // POST: Receive attendance data from Python AI — guarded by the shared
@@ -1160,6 +1216,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
         const memKey = detectionKey(det);
         const memRow = liveData.attendanceToday.find((r) => r.detKey === memKey);
         if (memRow) {
+          memRow.dbStudentId = student.id; // lets GET overlay the DB status
           memRow.year = student.year_num ?? null;
           memRow.class = student.class_section?.name || null;
         }
@@ -1309,7 +1366,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
   // built from continuous emotion samples, so the attendance dedup
   // (presentToday) must not throttle this path. Skipped silently when the
   // payload carries no emotions (legacy Python) or Supabase is off.
-  if (detections.some((d) => d && d.emotion)) {
+  if (detections.some((d) => d && (d.emotion || d.engagement_state))) {
     persistEngagementBatch(detections, classroom_id, localDateStr(new Date()))
       .catch((e) => console.error('[engagement] batch rejected:', e));
   }
@@ -2123,12 +2180,11 @@ async function startAiProcess(req) {
   // Detection size + match threshold come from the Admin Panel's settings
   // row (cached, fail-safe defaults), so the admin tunes them without code.
   const settings = await getAppSettings();
-  console.log(`[AI] start: det_size=${settings.det_size} threshold=${settings.match_threshold}`);
+  console.log(`[AI] start: camera=${maskCameraSource(CAMERA_SOURCE)} det_size=${settings.det_size} threshold=${settings.match_threshold}`);
 
-  const cameraIndex = process.env.CAMERA_INDEX || '0';
   const child = spawn(pythonExe, [
     '-u', script,
-    '--camera', cameraIndex,
+    '--camera', CAMERA_SOURCE,
     '--det-size', String(settings.det_size),
     '--threshold', String(settings.match_threshold),
     '--classroom', String(settings.classroom_label),
@@ -2390,7 +2446,7 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
   const script = path.join(aiDir, 'enroll_student.py');
   if (!fs.existsSync(script)) return res.status(500).json({ error: 'Enrollment script missing' });
 
-  const cameraIndex = process.env.CAMERA_INDEX || '1';
+  console.log(`[AI] enroll: camera=${maskCameraSource(CAMERA_SOURCE)}`);
   const child = spawn(pythonExe, [
     '-u', script,
     '--name', student.full_name,
@@ -2399,7 +2455,7 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     // the embedding, so detections can resolve students by id — unambiguous
     // even for namesakes — instead of falling back to name matching.
     '--student-id', String(student.id),
-    '--camera', cameraIndex,
+    '--camera', CAMERA_SOURCE,
     // The admin picked this student deliberately, so a re-enrollment replaces
     // the stored embedding in place instead of tripping the duplicate guard
     // (the old interactive prompt crashed under stdio:'ignore' — EOFError).
