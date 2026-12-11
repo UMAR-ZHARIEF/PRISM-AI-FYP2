@@ -64,6 +64,11 @@ export default function Students() {
   const [parentSearch, setParentSearch] = useState('');
   const [parentResults, setParentResults] = useState([]);
   const [parentSearchLoading, setParentSearchLoading] = useState(false);
+  // True when the last parent search request failed (non-2xx or network
+  // error), so the UI can say "search failed" instead of "no match".
+  const [parentSearchError, setParentSearchError] = useState(false);
+  // Bumped by the "Try again" button to re-run the same search query.
+  const [parentSearchAttempt, setParentSearchAttempt] = useState(0);
   const [selectedParent, setSelectedParent] = useState(null);
   const [newParentName, setNewParentName] = useState('');
   const [newParentEmail, setNewParentEmail] = useState('');
@@ -211,29 +216,41 @@ export default function Students() {
     if (parentMode !== 'existing' || query.length < 2) {
       setParentResults([]);
       setParentSearchLoading(false);
+      setParentSearchError(false);
       return undefined;
     }
     let cancelled = false;
     const timer = setTimeout(async () => {
       setParentSearchLoading(true);
+      setParentSearchError(false);
       try {
         const token = session?.access_token;
         const response = await fetch(`/api/admin/parents/search?q=${encodeURIComponent(query)}`, {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
-        const result = response.ok ? await response.json() : [];
+        if (!response.ok) {
+          // 401/403/500 etc. are failures, not an empty result set.
+          if (!cancelled) {
+            console.warn('Students: parent lookup failed', response.status);
+            setParentResults([]);
+            setParentSearchError(true);
+          }
+          return;
+        }
+        const result = await response.json();
         if (!cancelled) setParentResults(Array.isArray(result) ? result : []);
       } catch (error) {
         if (!cancelled) {
           console.warn('Students: parent lookup failed', error);
           setParentResults([]);
+          setParentSearchError(true);
         }
       } finally {
         if (!cancelled) setParentSearchLoading(false);
       }
     }, 250);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [parentMode, parentSearch, session?.access_token]);
+  }, [parentMode, parentSearch, parentSearchAttempt, session?.access_token]);
 
   // Real class sections scoped to the active year filter: drives the Classes stat and the class filter.
   const filterYearNumber = filterYear === 'all' ? undefined : Number(filterYear);
@@ -383,6 +400,7 @@ export default function Students() {
     setParentSearch('');
     setParentResults([]);
     setParentSearchLoading(false);
+    setParentSearchError(false);
     setSelectedParent(null);
     setNewParentName('');
     setNewParentEmail('');
@@ -484,7 +502,13 @@ export default function Students() {
         studentId = data.id;
         setStudentSavedForLink({ id: studentId, name: payload.full_name });
         refresh();
-      } else if (modalMode === 'edit') {
+      } else {
+        // Edit mode, or an add-mode retry after the student row was already
+        // inserted (studentSavedForLink): either way, persist the current
+        // form values so corrections made before "Retry Parent Link" are not
+        // silently dropped. Same update path/columns as edit mode, so the
+        // same students UPDATE RLS policy applies. student_number is excluded
+        // here exactly as in edit mode (its input is locked once saved).
         const payload = {
           full_name: formName.trim(),
           year_num: Number(formYear),
@@ -499,6 +523,7 @@ export default function Students() {
           toast(updateError.message || 'Could not save changes', 'error');
           return;
         }
+        if (modalMode !== 'edit') setStudentSavedForLink({ id: studentId, name: payload.full_name });
         refresh();
       }
 
@@ -921,14 +946,14 @@ export default function Students() {
             </div>
 
             <div className="form-group">
-              <label>Student Number {modalMode === 'edit' && <span className="user-form-hint">(read-only)</span>}</label>
+              <label>Student Number {(modalMode === 'edit' || studentSavedForLink) && <span className="user-form-hint">(read-only)</span>}</label>
               <input
                 type="text"
                 placeholder="e.g. PRISM-AB12CD"
                 className={errors.studentNumber ? 'input-error' : ''}
                 value={formStudentNumber}
                 onChange={e => { setFormStudentNumber(e.target.value); setErrors(prev => ({ ...prev, studentNumber: '' })); }}
-                disabled={modalMode === 'edit' || submitting}
+                disabled={modalMode === 'edit' || Boolean(studentSavedForLink) || submitting}
               />
               {errors.studentNumber && <span className="field-error">{errors.studentNumber}</span>}
             </div>
@@ -1065,7 +1090,14 @@ export default function Students() {
                     disabled={submitting}
                   />
                   {parentSearchLoading && <small>Searching parent accounts…</small>}
-                  {!parentSearchLoading && parentSearch.trim().length >= 2 && parentResults.length === 0 && (
+                  {!parentSearchLoading && parentSearchError && (
+                    <p className="student-parent-search-error" role="alert">
+                      <XCircle size={15} aria-hidden="true" />
+                      <span>Search failed — try again.</span>
+                      <button type="button" className="btn btn-outline btn-sm" onClick={() => setParentSearchAttempt(n => n + 1)} disabled={submitting}>Try again</button>
+                    </p>
+                  )}
+                  {!parentSearchLoading && !parentSearchError && parentSearch.trim().length >= 2 && parentResults.length === 0 && (
                     <small>No matching parent account. Create one if needed.</small>
                   )}
                   {parentResults.length > 0 && (

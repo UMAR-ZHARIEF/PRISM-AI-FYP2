@@ -683,6 +683,11 @@
 .student-parent-credentials span, .student-parent-credentials code { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
 .student-parent-credentials small { color: var(--ink-soft); font: 13px/1.45 var(--body); }
 .student-parent-error { margin: 10px 0 0; padding: 10px 12px; border-left: 3px solid var(--red); border-radius: 4px; background: rgba(224, 74, 63, 0.08); color: #81271f; font: 14px/1.45 var(--body); overflow-wrap: anywhere; }
+/* Parent search request failed (401/500/network): distinct from an empty
+   result. Ink text on paper for contrast; red edge + icon carry the state. */
+.student-parent-search-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--red-deep); background: var(--paper-deep); color: var(--ink); font: 14px/1.4 var(--body); box-shadow: var(--shadow-paper); }
+.student-parent-search-error > svg { color: var(--red-deep); flex-shrink: 0; }
+.student-parent-search-error .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .student-parent-complete { display: grid; justify-items: start; gap: 12px; padding: 12px 0; }
 .student-parent-complete > svg { color: #326d42; }
 .student-parent-complete h3 { margin: 0; font: 700 24px/1.25 var(--display); color: var(--ink); }
