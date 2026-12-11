@@ -1441,10 +1441,10 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
 // risk scores per student (computed by updateRiskScore in the tick
 // chain). Staff-only. Same service-key + teacher_class_ids + JS filter
 // scoping as /api/engagement/summary: the server queries with the
-// service key, so RLS cannot scope the rows. If no risk rows exist for
-// the date yet, they are built lazily for every student that has an
-// engagement summary that day: sequential, one student at a time, each
-// failure logged and skipped so one bad student cannot block a class.
+// service key, so RLS cannot scope the rows. Any student with an
+// engagement summary that day but no risk row yet is scored lazily:
+// sequential, one student at a time, each failure logged and skipped so
+// one bad student cannot block a class.
 app.get('/api/engagement/risk', requireStaff, async (req, res) => {
   if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
 
@@ -1455,35 +1455,34 @@ app.get('/api/engagement/risk', requireStaff, async (req, res) => {
   const day = dateStr || localDateStr(new Date());
 
   try {
-    const { data: existing, error: exErr } = await supabase
+    // Score every student who has an engagement summary for the date but
+    // no risk row yet. updateRiskScore writes rows one student at a time
+    // during the day, so "any row exists" is not "every row exists".
+    // Sequential by design (one query per student), failures skipped.
+    const { data: summaries, error: sumErr } = await supabase
+      .from('engagement_summaries')
+      .select('student_id')
+      .eq('date', day);
+    if (sumErr) {
+      console.error('[risk] summary lookup failed:', sumErr.message);
+      return res.status(500).json({ error: 'Failed to load engagement summaries' });
+    }
+    const { data: scored, error: exErr } = await supabase
       .from('engagement_risk_scores')
-      .select('id')
-      .eq('date', day)
-      .limit(1);
+      .select('student_id')
+      .eq('date', day);
     if (exErr) {
-      console.error('[risk] probe query failed:', exErr.message);
+      console.error('[risk] existing scores query failed:', exErr.message);
       return res.status(500).json({ error: 'Failed to load risk scores' });
     }
-
-    if (!existing || existing.length === 0) {
-      // First read of the day: score every student with an engagement
-      // summary for the date. Bounded by that day's roster, sequential
-      // by design (one query per student), failures skipped.
-      const { data: summaries, error: sumErr } = await supabase
-        .from('engagement_summaries')
-        .select('student_id')
-        .eq('date', day);
-      if (sumErr) {
-        console.error('[risk] summary lookup failed:', sumErr.message);
-        return res.status(500).json({ error: 'Failed to load engagement summaries' });
-      }
-      const studentIds = [...new Set((summaries || []).map((s) => s.student_id))];
-      for (const sid of studentIds) {
-        try {
-          await computeRiskForStudent(sid, day);
-        } catch (e) {
-          console.error(`[risk] lazy compute failed for ${sid}:`, e.message);
-        }
+    const scoredIds = new Set((scored || []).map((r) => r.student_id));
+    const missingIds = [...new Set((summaries || []).map((s) => s.student_id))]
+      .filter((sid) => !scoredIds.has(sid));
+    for (const sid of missingIds) {
+      try {
+        await computeRiskForStudent(sid, day);
+      } catch (e) {
+        console.error(`[risk] lazy compute failed for ${sid}:`, e.message);
       }
     }
 
