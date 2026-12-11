@@ -34,9 +34,37 @@ from face_recognition import (
     EMOTION_MODEL_PATH,
 )
 
+def describe_source(source):
+    """Camera label safe to print: hides the password in an RTSP URL."""
+    if isinstance(source, int):
+        return f"camera {source}"
+    if "@" in source and "://" in source:
+        scheme, rest = source.split("://", 1)
+        return f"{scheme}://***@{rest.rsplit('@', 1)[1]}"
+    return source
+
+
+def parse_source(raw):
+    """A digit string is a webcam index; anything else (RTSP URL, file) is used as is."""
+    return int(raw) if raw.isdigit() else raw
+
+
+def open_capture(source):
+    if isinstance(source, int):
+        cap = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+        if not cap.isOpened():
+            print("[WARN] DirectShow failed, trying default backend...")
+            cap = cv2.VideoCapture(source)
+        return cap
+    # TCP avoids the smeared frames UDP gives over Wi-Fi.
+    os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+    return cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+
+
 def run_test(camera_idx=1, num_frames=15, output_image_path="test_camera_result.jpg"):
+    label = describe_source(camera_idx)
     print("=" * 60)
-    print(f"PRISM-AI: Testing Camera {camera_idx} with Face + Emotion Models")
+    print(f"PRISM-AI: Testing {label} with Face + Emotion Models")
     print("=" * 60)
 
     # 1. Initialize FaceAnalysis (SCRFD + ArcFace) on GPU
@@ -52,25 +80,18 @@ def run_test(camera_idx=1, num_frames=15, output_image_path="test_camera_result.
     enrolled_names, enrolled_embeddings, enrolled_uuids = load_enrolled_students()
 
     # 4. Open Camera
-    print(f"\n[STEP 4] Opening Camera {camera_idx}...")
-    cap = cv2.VideoCapture(camera_idx, cv2.CAP_DSHOW)
+    print(f"\n[STEP 4] Opening {label}...")
+    # No fallback to another camera: a silent switch to the laptop webcam
+    # would make the test pass on the wrong device.
+    cap = open_capture(camera_idx)
     if not cap.isOpened():
-        print("[WARN] DirectShow failed, trying default backend...")
-        cap = cv2.VideoCapture(camera_idx)
-
-    if not cap.isOpened() and camera_idx != 0:
-        print(f"[WARN] Camera {camera_idx} could not be opened. Falling back to Camera 0...")
-        camera_idx = 0
-        cap = cv2.VideoCapture(camera_idx, cv2.CAP_DSHOW)
-        if not cap.isOpened():
-            cap = cv2.VideoCapture(camera_idx)
-
-    if not cap.isOpened():
-        print(f"[ERROR] Could not open camera {camera_idx}!")
+        print(f"[ERROR] Could not open {label}!")
         return False
 
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    if isinstance(camera_idx, int):
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    print(f"[INIT] Opened {label}: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}")
 
     print("[STEP 5] Warming up and capturing frames...")
     # Warm up camera for auto-exposure/white-balance
@@ -176,9 +197,17 @@ def run_test(camera_idx=1, num_frames=15, output_image_path="test_camera_result.
     return True
 
 if __name__ == "__main__":
+    # Usage: test_ai_camera.py [camera] [frames]
+    #   camera: webcam index (default 1) or a stream URL such as
+    #           rtsp://USER:PASS@192.168.1.18:554/stream2. PRISM_CAMERA works too,
+    #           which keeps the password out of shell history.
+    raw = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("PRISM_CAMERA", "1")
+    frames = int(sys.argv[2]) if len(sys.argv) > 2 else 15
+    source = parse_source(raw)
     out_path = str(REPO_ROOT / "test_camera_result.jpg")
-    success = run_test(camera_idx=1, num_frames=15, output_image_path=out_path)
+    success = run_test(camera_idx=source, num_frames=frames, output_image_path=out_path)
     if success:
-        print("\n[RESULT] Camera 1 (UGREEN) and AI model test COMPLETED SUCCESSFULLY!")
+        print(f"\n[RESULT] {describe_source(source)} and AI model test COMPLETED SUCCESSFULLY!")
     else:
-        print("\n[RESULT] Camera 1 (UGREEN) test FAILED.")
+        print(f"\n[RESULT] {describe_source(source)} test FAILED.")
+        sys.exit(1)
