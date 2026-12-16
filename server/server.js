@@ -959,17 +959,25 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // ── API ROUTES ───────────────────────────────────────────────────────────────
 
-// Keep this environment manual-only. In particular, do not read, rewrite or
-// remove the original machine's shared face-enrollment file on this branch.
-app.use('/api/ai', requireStaff, (req, res, next) => {
-  if (req.method === 'GET' && req.path === '/process') {
-    return res.json({ running: false, streamReady: false, pid: null, manualEntryTest: true, autorestart_enabled: false });
-  }
-  if (req.method === 'GET' && req.path === '/enrolled') return res.json({ enrolled: [] });
-  if (req.method !== 'GET') return res.status(409).json({ error: 'AI controls are disabled in the isolated manual-student-entry test.' });
-  next();
-});
-app.post('/api/attendance', (req, res) => res.status(409).json({ error: 'AI detections are disabled in the manual-entry test. Use Manual Attendance.' }));
+// Keep this environment manual-only by default. In particular, do not read,
+// rewrite or remove the original machine's shared face-enrollment file on
+// this branch. AI_TEST_MODE=true lifts the block for a live camera test; the
+// isolation guard above has already proved we are on the TEST project, so AI
+// detections can only ever land there.
+const AI_TEST_MODE = process.env.AI_TEST_MODE === 'true';
+if (AI_TEST_MODE) {
+  console.log('[AI] AI_TEST_MODE=true: camera detections ENABLED (test project only)');
+} else {
+  app.use('/api/ai', requireStaff, (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/process') {
+      return res.json({ running: false, streamReady: false, pid: null, manualEntryTest: true, autorestart_enabled: false });
+    }
+    if (req.method === 'GET' && req.path === '/enrolled') return res.json({ enrolled: [] });
+    if (req.method !== 'GET') return res.status(409).json({ error: 'AI controls are disabled in the isolated manual-student-entry test.' });
+    next();
+  });
+  app.post('/api/attendance', (req, res) => res.status(409).json({ error: 'AI detections are disabled in the manual-entry test. Use Manual Attendance.' }));
+}
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -2197,6 +2205,8 @@ async function startAiProcess(req) {
       // unicode arrows / em-dashes on Windows' default cp1252 codepage.
       PYTHONIOENCODING: 'utf-8',
       PYTHONUTF8: '1',
+      // Post detections back to THIS server's port (3002 on the test branch).
+      PRISM_API_URL: `http://localhost:${PORT}/api/attendance`,
     },
   });
 

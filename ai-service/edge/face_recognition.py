@@ -814,7 +814,9 @@ def match_face(embedding, enrolled_names, enrolled_embeddings, threshold=0.4,
 
 # ── Dashboard Communication ───────────────────────────────────────────────────
 
-API_URL = "http://localhost:3001/api/attendance"
+# server.js sets PRISM_API_URL to its own port when it spawns this script
+# (3002 on the test branch); 3001 stays the default for manual runs.
+API_URL = os.environ.get('PRISM_API_URL', "http://localhost:3001/api/attendance")
 # The Express bridge rejects POST /api/attendance unless it carries the shared
 # secret as the X-API-Key header. SET AI_BRIDGE_KEY in the environment BEFORE
 # running this script (same value as server/.env — see server/.env.example);
