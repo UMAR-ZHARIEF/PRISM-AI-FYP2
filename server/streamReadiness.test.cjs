@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const { probeMjpegStream } = require('./streamReadiness');
 
@@ -59,5 +60,41 @@ test('connection refusal resolves false without throwing', async () => {
 test('a connection that never sends headers has a bounded timeout', async () => {
   await withServer(() => {}, async port => {
     assert.equal(await probeMjpegStream({ port, timeoutMs: 50 }), false);
+  });
+});
+
+test('presents a signed key when a secret is given', async () => {
+  let requestUrl;
+  await withServer((req, res) => {
+    requestUrl = req.url;
+    res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=FRAME' });
+    res.write('--FRAME\r\nContent-Type: image/jpeg\r\n\r\nframe');
+  }, async port => {
+    assert.equal(await probeMjpegStream({ port, secret: 'test-secret', now: () => 1700000000000 }), true);
+    const exp = Math.floor(1700000000000 / 1000) + 120;
+    const sig = crypto.createHmac('sha256', 'test-secret').update(`exp=${exp}`).digest('hex');
+    assert.equal(exp, 1700000120);
+    assert.equal(requestUrl, `/stream?exp=${exp}&sig=${sig}`);
+  });
+});
+
+test('asks the plain stream without a secret', async () => {
+  let requestUrl;
+  await withServer((req, res) => {
+    requestUrl = req.url;
+    res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=FRAME' });
+    res.write('--FRAME\r\nContent-Type: image/jpeg\r\n\r\nframe');
+  }, async port => {
+    assert.equal(await probeMjpegStream({ port, secret: '' }), true);
+    assert.equal(requestUrl, '/stream');
+  });
+});
+
+test('reports not ready when the signed request is refused', async () => {
+  await withServer((req, res) => {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('forbidden');
+  }, async port => {
+    assert.equal(await probeMjpegStream({ port, secret: 'test-secret', timeoutMs: 300 }), false);
   });
 });
