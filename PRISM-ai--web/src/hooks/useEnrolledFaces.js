@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { aiUrl } from '../lib/api';
 
 // Real face-enrollment status from the Express bridge:
 // GET /api/ai/enrolled → { enrolled: [{ name, class, enrolled_at }] }.
@@ -29,7 +30,7 @@ function useEnrolledFaces() {
       supabase.auth.getSession()
         .then(function resolveSession({ data }) {
           const token = data?.session?.access_token || '';
-          return fetch('/api/ai/enrolled', {
+          return fetch(aiUrl('/api/ai/enrolled'), {
             headers: token ? { Authorization: `Bearer ${token}` } : {},
           });
         })

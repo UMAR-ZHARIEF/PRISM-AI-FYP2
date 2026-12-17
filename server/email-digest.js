@@ -27,11 +27,14 @@
  *      parents are notified, matching the in-app fanout), one paragraph
  *      per absent child.
  *   6. Sending: nodemailer + Gmail SMTP (forprojectdump@gmail.com, app
- *      password from GMAIL_APP_PASSWORD). If that env var is unset the
- *      module runs in DRY mode: every composed email is logged in full
- *      and nothing leaves the machine — the safe default and the
- *      pre-password test path. nodemailer is required lazily so a
- *      password-less install never crashes this module at load time.
+ *      password from GMAIL_APP_PASSWORD). If neither that env var nor
+ *      BREVO_API_KEY is set, the module runs in DRY mode: every composed
+ *      email is logged in full and nothing leaves the machine, the safe
+ *      default and the pre-password test path. nodemailer is required
+ *      lazily so a password-less install never crashes this module at
+ *      load time.
+ *   7. BREVO_API_KEY switches sending to Brevo's HTTPS API instead of
+ *      Gmail SMTP; BREVO_SENDER_EMAIL overrides the sender address.
  *
  * Marker contract: after a completed run (real sends all attempted, a
  * no-absence day, or a completed dry run) the marker is set to today so
@@ -58,6 +61,7 @@ function init(client) {
 
 const GMAIL_USER = 'forprojectdump@gmail.com';
 const GMAIL_FROM = `PRISM-AI School Attendance System <${GMAIL_USER}>`;
+const BREVO_SENDER = process.env.BREVO_SENDER_EMAIL || GMAIL_USER;
 
 // YYYY-MM-DD in LOCAL time — same logic as localDateStr() in server.js
 // (toISOString would give the UTC date — wrong before 8 AM MYT).
@@ -211,9 +215,10 @@ async function runAbsenceDigest({ force = false } = {}) {
       return { ...base, sent: 0, skipped: false, reason: 'no-resolvable-parent-emails', unresolvedParents: unresolved, markerUpdated };
     }
 
-    // ── 5. Send (or dry-run when GMAIL_APP_PASSWORD is unset) ─────────────
-    const dry = !process.env.GMAIL_APP_PASSWORD;
-    const mode = dry ? 'dry' : 'smtp';
+    // ── 5. Send (dry-run when neither GMAIL_APP_PASSWORD nor BREVO_API_KEY
+    //       is set) ─────────────────────────────────────────────────────────
+    const dry = !process.env.GMAIL_APP_PASSWORD && !process.env.BREVO_API_KEY;
+    const mode = dry ? 'dry' : process.env.BREVO_API_KEY ? 'brevo' : 'smtp';
     console.log(`[digest] run start: day=${day} mode=${mode} force=${force} absences=${records.length} recipients=${mails.length}`);
 
     const perEmail = [];
@@ -224,20 +229,50 @@ async function runAbsenceDigest({ force = false } = {}) {
         perEmail.push({ to: m.to, ok: true, dry: true });
       }
     } else {
-      // Lazy require: a password-less install never loads nodemailer.
-      const nodemailer = require('nodemailer');
-      const transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: { user: GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD },
-      });
-      for (const m of mails) {
-        try {
-          await transporter.sendMail({ from: GMAIL_FROM, to: m.to, subject: m.subject, text: m.body });
-          perEmail.push({ to: m.to, ok: true });
-          console.log(`[digest] sent to ${m.to} (${m.childCount} child/children)`);
-        } catch (e) {
-          perEmail.push({ to: m.to, ok: false, error: e.message });
-          console.warn(`[digest] send FAILED to ${m.to}:`, e.message);
+      if (!process.env.BREVO_API_KEY) {
+        // Gmail SMTP path. Lazy require: a password-less install never
+        // loads nodemailer.
+        const nodemailer = require('nodemailer');
+        const transporter = nodemailer.createTransport({
+          service: 'gmail',
+          auth: { user: GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD },
+        });
+        for (const m of mails) {
+          try {
+            await transporter.sendMail({ from: GMAIL_FROM, to: m.to, subject: m.subject, text: m.body });
+            perEmail.push({ to: m.to, ok: true });
+            console.log(`[digest] sent to ${m.to} (${m.childCount} child/children)`);
+          } catch (e) {
+            perEmail.push({ to: m.to, ok: false, error: e.message });
+            console.warn(`[digest] send FAILED to ${m.to}:`, e.message);
+          }
+        }
+      } else {
+        // Brevo HTTPS API path (no nodemailer): one POST per email, the
+        // same per-email result shapes and log lines as the SMTP path.
+        for (const m of mails) {
+          try {
+            const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+              method: 'POST',
+              headers: {
+                'api-key': process.env.BREVO_API_KEY,
+                'content-type': 'application/json',
+                accept: 'application/json',
+              },
+              body: JSON.stringify({
+                sender: { name: 'PRISM-AI School Attendance System', email: BREVO_SENDER },
+                to: [{ email: m.to }],
+                subject: m.subject,
+                textContent: m.body,
+              }),
+            });
+            if (!res.ok) throw new Error(`Brevo HTTP ${res.status}`);
+            perEmail.push({ to: m.to, ok: true });
+            console.log(`[digest] sent to ${m.to} (${m.childCount} child/children)`);
+          } catch (e) {
+            perEmail.push({ to: m.to, ok: false, error: e.message });
+            console.warn(`[digest] send FAILED to ${m.to}:`, e.message);
+          }
         }
       }
     }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { apiUrl } from '../lib/api';
 
 // Disengagement risk rows come from the Express bridge (same backend as the
 // engagement summaries; see useEngagement.js). GET /api/engagement/risk is
@@ -80,7 +81,7 @@ function useEngagementRisk(date) {
       setError(null);
       try {
         const queryDate = date ? String(date) : '';
-        const res = await fetch(`/api/engagement/risk?date=${encodeURIComponent(queryDate)}`, {
+        const res = await fetch(apiUrl(`/api/engagement/risk?date=${encodeURIComponent(queryDate)}`), {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (!res.ok) throw new Error(`GET /api/engagement/risk responded ${res.status}`);

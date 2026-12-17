@@ -25,6 +25,8 @@ Usage:
 
 import argparse
 import datetime
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -32,6 +34,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse, parse_qs
 
 # Force UTF-8 on stdout/stderr so unicode characters in print() statements
 # (arrows, em-dashes, box-drawing) don't crash the process when this script
@@ -69,6 +72,37 @@ latest_frame = None         # np.ndarray BGR — newest raw camera frame
 _frame_seq = 0              # increments once per captured frame
 
 
+def _stream_secret():
+    """Shared secret for the stream pass-key; read late so tests and the CLI can set it."""
+    return os.environ.get('STREAM_TICKET_SECRET', '')
+
+
+def _stream_ticket_valid(path):
+    """True when the request may see the live picture.
+
+    The back end signs ``exp=<unix seconds>`` with HMAC-SHA256 and the shared secret.
+    Without a secret (local development) every request is admitted, as before.
+    """
+    secret = _stream_secret()
+    parsed = urlparse(path)
+    if not secret:
+        return parsed.path == '/stream'
+    query = parse_qs(parsed.query)
+    exp_values = query.get('exp', [])
+    sig_values = query.get('sig', [])
+    if len(exp_values) != 1 or len(sig_values) != 1:
+        return False
+    exp_text = exp_values[0]
+    try:
+        exp = int(exp_text)
+    except ValueError:
+        return False
+    if exp < int(time.time()):
+        return False
+    expected = hmac.new(secret.encode('utf-8'), f'exp={exp_text}'.encode('utf-8'), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, sig_values[0])
+
+
 class StreamHandler(BaseHTTPRequestHandler):
     """Serves multipart/x-mixed-replace MJPEG at /stream.
 
@@ -76,8 +110,8 @@ class StreamHandler(BaseHTTPRequestHandler):
     """
 
     def do_GET(self):
-        if self.path != '/stream':
-            self.send_error(404)
+        if not _stream_ticket_valid(self.path):
+            self.send_error(404 if urlparse(self.path).path != '/stream' else 403)
             return
         self.send_response(200)
         self.send_header('Cache-Control', 'no-cache, no-store, private, must-revalidate')

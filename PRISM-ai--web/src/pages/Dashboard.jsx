@@ -22,6 +22,7 @@ import useNotifications from '../hooks/useNotifications';
 import useSchoolEvents from '../hooks/useSchoolEvents';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
+import { apiUrl, aiUrl } from '../lib/api';
 import './Dashboard.css';
 import './AlmanacDashboard.css';
 
@@ -124,7 +125,7 @@ export default function Dashboard() {
   const [serverOnline, setServerOnline] = useState(null);
   const fetchAiStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/health');
+      const res = await fetch(apiUrl('/api/health'));
       if (res.ok) {
         const data = await res.json();
         setServerOnline(true);
@@ -232,7 +233,7 @@ export default function Dashboard() {
       setWatchlistLoading(true);
       setWatchlistError(null);
       try {
-        const res = await fetch(`/api/engagement/risk?date=${encodeURIComponent(today)}`, {
+        const res = await fetch(apiUrl(`/api/engagement/risk?date=${encodeURIComponent(today)}`), {
           headers: watchToken ? { Authorization: `Bearer ${watchToken}` } : {},
         });
         if (!res.ok) throw new Error(`GET /api/engagement/risk responded ${res.status}`);
@@ -388,7 +389,7 @@ export default function Dashboard() {
     setRestartingAi(true);
     try {
       const token = session?.access_token;
-      const res = await fetch('/api/ai/restart', {
+      const res = await fetch(aiUrl('/api/ai/restart'), {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });

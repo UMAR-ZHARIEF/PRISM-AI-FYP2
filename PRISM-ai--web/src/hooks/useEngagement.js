@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { apiUrl } from '../lib/api';
 
 // Engagement summaries come from the Express bridge (backed by the
 // engagement_summaries table the edge AI writes). GET /api/engagement/summary
@@ -85,7 +86,7 @@ function useEngagement(date) {
       setError(null);
       try {
         const queryDate = date ? String(date) : '';
-        const res = await fetch(`/api/engagement/summary?date=${encodeURIComponent(queryDate)}`, {
+        const res = await fetch(apiUrl(`/api/engagement/summary?date=${encodeURIComponent(queryDate)}`), {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (!res.ok) throw new Error(`GET /api/engagement/summary responded ${res.status}`);

@@ -12,6 +12,7 @@ import useYears from '../hooks/useYears';
 import useClassSections from '../hooks/useClassSections';
 import { supabase } from '../lib/supabase';
 import { useToast } from '../components/Toast';
+import { apiUrl, aiUrl } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { SkeletonTable } from '../components/Skeleton';
 import Pagination from '../components/Pagination';
@@ -191,7 +192,7 @@ export default function AdminPanel() {
     let cancelled = false;
     const token = session?.access_token;
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    fetch('/api/ai/process', { headers })
+    fetch(aiUrl('/api/ai/process'), { headers })
       .then(r => (r.ok ? r.json() : null))
       .then(d => {
         if (!cancelled && d) {
@@ -200,7 +201,7 @@ export default function AdminPanel() {
         }
       })
       .catch(() => { /* server offline — card stays at 0 */ });
-    fetch('/api/health', { headers })
+    fetch(apiUrl('/api/health'), { headers })
       .then(r => (r.ok ? r.json() : null))
       .then(d => {
         if (cancelled) return;
@@ -225,7 +226,7 @@ export default function AdminPanel() {
     let cancelled = false;
     const token = session?.access_token;
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    fetch('/api/ai/process', { headers })
+    fetch(aiUrl('/api/ai/process'), { headers })
       .then(r => (r.ok ? r.json() : null))
       .then(d => {
         if (cancelled || !d) return;
@@ -417,7 +418,7 @@ export default function AdminPanel() {
         };
         if (formPhone.trim()) payload.phone = formPhone.trim();
 
-        const res = await fetch('/api/admin/users', {
+        const res = await fetch(apiUrl('/api/admin/users'), {
           method: 'POST',
           headers: apiHeaders(),
           body: JSON.stringify(payload),
@@ -454,7 +455,7 @@ export default function AdminPanel() {
           avatar_url: formAvatarUrl.trim() || null,
         };
 
-        const res = await fetch(`/api/admin/users/${editingUserId}`, {
+        const res = await fetch(apiUrl(`/api/admin/users/${editingUserId}`), {
           method: 'PATCH',
           headers: apiHeaders(),
           body: JSON.stringify(payload),
@@ -497,7 +498,7 @@ export default function AdminPanel() {
 
     setDeleting(true);
     try {
-      const res = await fetch(`/api/admin/users/${userToDelete.id}`, {
+      const res = await fetch(apiUrl(`/api/admin/users/${userToDelete.id}`), {
         method: 'DELETE',
         headers: apiHeaders(),
       });
@@ -628,7 +629,7 @@ export default function AdminPanel() {
     );
     if (!ok) return;
     try {
-      const res = await fetch(`/api/ai/enrolled/${encodeURIComponent(student.full_name)}`, {
+      const res = await fetch(aiUrl(`/api/ai/enrolled/${encodeURIComponent(student.full_name)}`), {
         method: 'DELETE',
         headers: apiHeaders(),
       });
@@ -680,7 +681,7 @@ export default function AdminPanel() {
     }
     setAiRestarting(true);
     try {
-      const res = await fetch('/api/ai/restart', {
+      const res = await fetch(aiUrl('/api/ai/restart'), {
         method: 'POST',
         headers: apiHeaders(),
       });
@@ -716,7 +717,7 @@ export default function AdminPanel() {
     if (!ok) return;
     setKillingOrphan(true);
     try {
-      const res = await fetch('/api/ai/process', {
+      const res = await fetch(aiUrl('/api/ai/process'), {
         method: 'DELETE',
         headers: apiHeaders(),
       });
@@ -751,7 +752,7 @@ export default function AdminPanel() {
     setEnrolling(true);
     setEnrollNotice(null);
     try {
-      const res = await fetch('/api/ai/enroll/session', {
+      const res = await fetch(aiUrl('/api/ai/enroll/session'), {
         method: 'POST',
         headers: apiHeaders(),
         body: JSON.stringify({ student_id: enrollStudentId }),
@@ -917,7 +918,7 @@ export default function AdminPanel() {
     setDigestRunning(true);
     setDigestResult(null);
     try {
-      const res = await fetch('/api/digest/run', {
+      const res = await fetch(apiUrl('/api/digest/run'), {
         method: 'POST',
         headers: apiHeaders(),
       });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext.jsx';
+import { aiUrl } from '../lib/api';
 import './EnrollmentCamera.css';
 
 // Frame space the server detects faces in: every frame is drawn onto a
@@ -99,7 +100,7 @@ export default function EnrollmentCamera({
     setGuidance({ text: 'All captures done - saving...', tone: 'ok' });
     stopCamera();
     try {
-      const res = await fetch('/api/ai/enroll/complete', {
+      const res = await fetch(aiUrl('/api/ai/enroll/complete'), {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({ session_id: sessionId }),
@@ -176,7 +177,7 @@ export default function EnrollmentCamera({
       const ctx = canvasRef.current.getContext('2d');
       ctx.drawImage(video, 0, 0, FRAME_W, FRAME_H);
       const image = canvasRef.current.toDataURL('image/jpeg', JPEG_QUALITY);
-      const res = await fetch('/api/ai/enroll/frame', {
+      const res = await fetch(aiUrl('/api/ai/enroll/frame'), {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({ session_id: sessionId, image, mode }),
@@ -270,7 +271,7 @@ export default function EnrollmentCamera({
       if (mountedRef.current) return; // remounted (StrictMode dev): session stays live
       const { sessionId: id, token } = latestRef.current;
       if (!finishedRef.current && id) {
-        fetch('/api/ai/enroll/session', {
+        fetch(aiUrl('/api/ai/enroll/session'), {
           method: 'DELETE',
           headers: {
             'Content-Type': 'application/json',
@@ -291,7 +292,7 @@ export default function EnrollmentCamera({
   const handleCancel = () => {
     finishedRef.current = true; // cancelled here, so no DELETE on unmount
     stopCamera();
-    fetch('/api/ai/enroll/session', {
+    fetch(aiUrl('/api/ai/enroll/session'), {
       method: 'DELETE',
       headers: authHeaders(),
       body: JSON.stringify({ session_id: sessionId }),

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext.jsx';
+import { apiUrl } from '../lib/api';
 
 function useProfiles({ role } = {}) {
   const [profiles, setProfiles] = useState([]);
@@ -58,7 +59,7 @@ function useProfiles({ role } = {}) {
     async function run() {
       if (adminToken) {
         try {
-          const res = await fetch('/api/admin/users/list', {
+          const res = await fetch(apiUrl('/api/admin/users/list'), {
             headers: { Authorization: `Bearer ${adminToken}` },
           });
           if (!res.ok) {

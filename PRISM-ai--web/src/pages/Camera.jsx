@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { RefreshCw, Video, VideoOff, AlertTriangle, Play, Square, Loader2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { aiUrl, STREAM_URL } from '../lib/api';
 import './Camera.css';
 import { cameraStreamReducer, initialStreamState, STREAM_STARTUP_TIMEOUT_MS, STREAM_RETRY_DELAY_MS } from './cameraStreamState';
 
@@ -29,6 +30,11 @@ export default function Camera() {
 
   const { session } = useAuth();
 
+  // Address of the live picture: the stream address plus a short-lived pass-key
+  // (GET /api/camera-ticket). Without a key (no secret configured, local
+  // development) the plain stream address is used.
+  const [streamSrc, setStreamSrc] = useState(null);
+
   // --- AI status + detections polling --------------------------------------
   // GET /api/health stays public, but /api/attendance and /api/ai/process are
   // staff-only now, so every poll carries the signed-in user's JWT.
@@ -39,7 +45,7 @@ export default function Camera() {
 
   const fetchAi = useCallback(async () => {
     try {
-      const r = await fetch('/api/health', { headers: authHeaders() });
+      const r = await fetch(aiUrl('/api/health'), { headers: authHeaders() });
       const d = r.ok ? await r.json() : null;
       setAi({ status: d?.aiStatus || 'offline', tracked: d?.studentsTracked || 0, lastUpdate: d?.lastUpdate || null });
     } catch {
@@ -49,7 +55,7 @@ export default function Camera() {
 
   const fetchDetections = useCallback(async () => {
     try {
-      const r = await fetch('/api/attendance', { headers: authHeaders() });
+      const r = await fetch(aiUrl('/api/attendance'), { headers: authHeaders() });
       if (!r.ok) return;
       const d = await r.json();
       const list = Array.isArray(d?.attendanceToday) ? d.attendanceToday : [];
@@ -63,7 +69,7 @@ export default function Camera() {
   const fetchProc = useCallback(async () => {
     const requestId = ++procRequestRef.current;
     try {
-      const r = await fetch('/api/ai/process', { headers: authHeaders(), signal: AbortSignal.timeout(4000) });
+      const r = await fetch(aiUrl('/api/ai/process'), { headers: authHeaders(), signal: AbortSignal.timeout(4000) });
       if (!r.ok) throw new Error(`AI status unavailable (${r.status})`);
       const d = await r.json();
       if (requestId !== procRequestRef.current) return;
@@ -130,7 +136,7 @@ export default function Camera() {
     }
     setProcBusy(true);
     try {
-      const r = await fetch(`/api/ai/${action}`, {
+      const r = await fetch(aiUrl(`/api/ai/${action}`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -186,6 +192,34 @@ export default function Camera() {
   // also remounts.
   const streamKey = `${processKey}-r${currentStream.attempt}-${currentStream.retryEpoch}`;
 
+  // Ask the laptop back end for a fresh pass-key each time the picture is (re)mounted:
+  // once per AI start and once per retry, identified by streamKey. Any failure falls
+  // back to the plain stream address, so local development shows the picture as before.
+  useEffect(() => {
+    let cancelled = false;
+    const shouldShow = proc.running && proc.streamReady && stream.sessionKey === processKey;
+    if (!shouldShow) {
+      setStreamSrc(null);
+      return undefined;
+    }
+    (async () => {
+      try {
+        const r = await fetch(aiUrl('/api/camera-ticket'), { headers: authHeaders(), signal: AbortSignal.timeout(4000) });
+        const data = r.ok ? await r.json() : null;
+        if (cancelled) return;
+        if (data && data.exp && data.sig) {
+          const joiner = STREAM_URL.includes('?') ? '&' : '?';
+          setStreamSrc(`${STREAM_URL}${joiner}exp=${data.exp}&sig=${data.sig}`);
+        } else {
+          setStreamSrc(STREAM_URL);
+        }
+      } catch {
+        if (!cancelled) setStreamSrc(STREAM_URL);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [streamKey, processKey, proc.running, proc.streamReady, stream.sessionKey, authHeaders]);
+
   return (
     <div className="live-cam-page">
       <div className="page-header">
@@ -224,7 +258,7 @@ export default function Camera() {
             {proc.running && proc.streamReady && stream.sessionKey === processKey && (streamState === 'connecting' || streamState === 'live') && (
               <img
                 key={streamKey}
-                src="/stream"
+                src={streamSrc}
                 alt="Live PRISM-AI annotated face-recognition feed"
                 className="live-cam-video"
                 onLoad={handleStreamLoad}

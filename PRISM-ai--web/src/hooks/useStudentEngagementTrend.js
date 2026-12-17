@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { apiUrl } from '../lib/api';
 
 // 30-day engagement trend for ONE student, from the Express bridge:
 // GET /api/engagement/trends?student_id=<uuid>&days=30 (staff-only endpoint).
@@ -92,7 +93,7 @@ function useStudentEngagementTrend(studentId, days = 30) {
           student_id: String(studentId),
           days: String(days),
         });
-        const res = await fetch(`/api/engagement/trends?${params.toString()}`, {
+        const res = await fetch(apiUrl(`/api/engagement/trends?${params.toString()}`), {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
         if (!res.ok) throw new Error(`GET /api/engagement/trends responded ${res.status}`);
