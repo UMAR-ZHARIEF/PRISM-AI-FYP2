@@ -1278,8 +1278,12 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
   const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
     ? req.query.date
     : null;
-  if (req.query.date && !dateStr) {
-    return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  const dateIsReal = !dateStr || (
+    !Number.isNaN(new Date(`${dateStr}T00:00:00Z`).getTime()) &&
+    new Date(`${dateStr}T00:00:00Z`).toISOString().slice(0, 10) === dateStr
+  );
+  if (req.query.date && !dateIsReal) {
+    return res.status(400).json({ error: 'date must be a real calendar date in the form YYYY-MM-DD' });
   }
   const day = dateStr || localDateStr(new Date());
 
@@ -1343,8 +1347,12 @@ app.get('/api/engagement/risk', requireStaff, async (req, res) => {
   const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
     ? req.query.date
     : null;
-  if (req.query.date && !dateStr) {
-    return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  const dateIsReal = !dateStr || (
+    !Number.isNaN(new Date(`${dateStr}T00:00:00Z`).getTime()) &&
+    new Date(`${dateStr}T00:00:00Z`).toISOString().slice(0, 10) === dateStr
+  );
+  if (req.query.date && !dateIsReal) {
+    return res.status(400).json({ error: 'date must be a real calendar date in the form YYYY-MM-DD' });
   }
   const day = dateStr || localDateStr(new Date());
 
@@ -1840,6 +1848,11 @@ app.post('/api/digest/run', requireAdmin, async (req, res) => {
     res.status(500).json({ error: 'Server error' });
   }
 });
+// Email mode for the admin panel (fix run 2026-12-06): "smtp" when the app password is set, "dry" otherwise.
+// It reports the mode only; no value, address or password ever leaves the server.
+app.get('/api/digest/mode', requireAdmin, (req, res) => {
+  res.json({ mode: process.env.GMAIL_APP_PASSWORD ? 'smtp' : 'dry' });
+});
 
 // ── AI Process Management ────────────────────────────────────────────────
 // Lets the Live Camera page start/stop the Python face-recognition service
@@ -1895,6 +1908,21 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
 // Returns: { enrolled: [{ name, class, enrolled_at }, ...] }
 // Staff-only (admin/teacher): biometric enrollment status should
 // not be world-readable now that the frontend hooks send the JWT anyway.
+// Camera stream pass-key (hosting work, 2026-12-17): the live picture is published to the
+// internet through a tunnel, so the stream handler admits only a request that carries a
+// fresh signature. The key lives 120 seconds; the camera page asks for a new one before
+// it mounts the picture. Fails closed: without the secret no key is issued.
+const STREAM_TICKET_TTL_SECONDS = 120;
+app.get('/api/camera-ticket', requireStaff, (req, res) => {
+  const secret = process.env.STREAM_TICKET_SECRET || '';
+  if (!secret) {
+    return res.status(503).json({ error: 'Stream pass-keys are not configured (STREAM_TICKET_SECRET is unset)' });
+  }
+  const exp = Math.floor(Date.now() / 1000) + STREAM_TICKET_TTL_SECONDS;
+  const sig = crypto.createHmac('sha256', secret).update(`exp=${exp}`).digest('hex');
+  res.json({ exp, sig, path: `/stream?exp=${exp}&sig=${sig}`, ttlSeconds: STREAM_TICKET_TTL_SECONDS });
+});
+
 app.get('/api/ai/enrolled', requireStaff, (req, res) => {
   try {
     const { aiDir } = aiPaths();
@@ -2689,7 +2717,7 @@ setInterval(() => {
       const mm = String(now.getMinutes()).padStart(2, '0');
       if (`${hh}:${mm}` < cutoff) return;
       if (settings.absence_email_last_sent === localDateStr(now)) return;
-      console.log('[digest] scheduler: cutoff passed and day not sent — firing digest');
+      console.log('[digest] scheduler: cutoff passed: handing over to the step (the step checks the marker)');
       await emailDigest.runAbsenceDigest();
     } catch (e) {
       console.warn('[digest] scheduler tick failed (will retry next tick):', e.message);

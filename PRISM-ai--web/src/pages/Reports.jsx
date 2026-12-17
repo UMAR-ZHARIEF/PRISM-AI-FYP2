@@ -16,8 +16,9 @@ import './Reports.css';
 
 // M palette: Present=green, Late=orange, Absent=red
 const PIE_COLORS = ['#4FA764', '#E04A3F', '#EA8534'];
-// Class comparison: rotate through the palette for however many class sections exist
-const CLASS_COLORS = ['#2F75C9', '#E04A3F', '#4FA764', '#EA8534', '#F2C744'];
+const CLASS_COLOR_BY_NAME = { Bestari: '#2F75C9', Bijak: '#E04A3F', Cerdik: '#4FA764', Cerdas: '#EA8534', Pandai: '#F2C744' };
+const classColorByName = (name) => { const key = Object.keys(CLASS_COLOR_BY_NAME).find(k => String(name || '').toLowerCase().includes(k.toLowerCase())); return key ? CLASS_COLOR_BY_NAME[key] : 'var(--ink-faint)'; };
+const formatLongDate = (iso) => { const d = new Date(`${iso}T00:00:00`); return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }); };
 // Avatar colour rotation for table rows
 const AVA_COLORS = ['r', 'y', 'g', 'o', 'k'];
 
@@ -177,6 +178,23 @@ export default function Reports() {
     return out;
   }, [scopedRecords]);
 
+  // Per-student mark counts for the selected range: how many records each
+  // student has marked, and how many of those are absences or late marks.
+  // Drives "Perfect Attendance" below: a student is perfect when the range
+  // holds at least one mark and none of them is an absence or a late mark.
+  const marksByStudent = useMemo(() => {
+    const out = {};
+    scopedRecords.forEach(r => {
+      const sid = r.student_id;
+      if (!sid) return;
+      if (!out[sid]) out[sid] = { records: 0, absent: 0, late: 0 };
+      out[sid].records += 1;
+      if (r.status === 'absent') out[sid].absent += 1;
+      else if (r.status === 'late') out[sid].late += 1;
+    });
+    return out;
+  }, [scopedRecords]);
+
   // Today's records: drives the stat cards + pie chart.
   const todayRecords = useMemo(() => {
     return scopedRecords.filter(r => r.date === todayStr);
@@ -266,14 +284,12 @@ export default function Reports() {
     }));
   }, [scopedRecords, scopedStudents]);
 
-  // Monthly Trend Y-axis: fit the plotted rates with ±5 padding, clamped 0-100.
+  // Monthly Trend Y-axis: always starts at zero, with 5 padding above the
+  // highest plotted rate, clamped to 100.
   const monthlyDomain = useMemo(() => {
     const rates = monthlyData.map(d => d.rate).filter(r => r != null);
     if (rates.length === 0) return [0, 100];
-    return [
-      Math.max(0, Math.min(...rates) - 5),
-      Math.min(100, Math.max(...rates) + 5),
-    ];
+    return [0, Math.min(100, Math.max(...rates) + 5)];
   }, [monthlyData]);
 
   // Class comparison chart: HONEST per-class-section rate for today's records.
@@ -296,7 +312,7 @@ export default function Reports() {
       if (csid) enrolledBySection[csid] = (enrolledBySection[csid] || 0) + 1;
     });
     const buckets = {};
-    todayRecords.forEach(r => {
+    scopedRecords.forEach(r => {
       const sid = r.student_id;
       const stu = studentsById[sid] || r.student;
       const csid = stu?.class_section_id;
@@ -317,13 +333,14 @@ export default function Reports() {
         const denom = Math.max(enrolledBySection[csid] || 0, records.length);
         return {
           name: classSectionLabel(sec, selectedYear),
+          className: sec.name,
           rate: Math.round(((present + late) / denom) * 100),
           // Sections with an unknown year sort last, after the real years.
           year: sec.year_num != null ? sec.year_num : Number.MAX_SAFE_INTEGER,
         };
       })
       .sort((a, b) => (a.year - b.year) || a.name.localeCompare(b.name));
-  }, [todayRecords, studentsById, sectionById, classNameById, scopedStudents, selectedYear]);
+  }, [scopedRecords, studentsById, sectionById, classNameById, scopedStudents, selectedYear]);
 
   // "Needs Attention" + "Perfect Attendance" — driven by per-student rates in range.
   const studentRows = useMemo(() => {
@@ -331,20 +348,28 @@ export default function Reports() {
       id: s.id,
       name: s.full_name,
       class: s.class_section?.name || classNameById[s.class_section_id] || '',
-      attendanceRate: ratesByStudent[s.id] != null ? ratesByStudent[s.id] : 0,
+      attendanceRate: ratesByStudent[s.id] ?? null,
     }));
   }, [scopedStudents, classNameById, ratesByStudent]);
 
-  const mostAbsent = useMemo(
-    () => studentRows.filter(s => s.attendanceRate > 0 && s.attendanceRate < 85).sort((a, b) => a.attendanceRate - b.attendanceRate).slice(0, 5),
+  const needsAttentionAll = useMemo(
+    () => studentRows.filter(s => s.attendanceRate != null && s.attendanceRate < 85).sort((a, b) => a.attendanceRate - b.attendanceRate),
     [studentRows]
+  );
+  const mostAbsent = useMemo(
+    () => needsAttentionAll.slice(0, 5),
+    [needsAttentionAll]
   );
   // Cap the honor roll like "Needs Attention" above: these panels are summary
   // cards, and an uncapped list makes the card (and its grid twin) grow
   // unbounded, which also blows up the percentage-based cut-paper clip-path.
+  const perfectAll = useMemo(
+    () => studentRows.filter(s => marksByStudent[s.id] && marksByStudent[s.id].records > 0 && marksByStudent[s.id].absent === 0 && marksByStudent[s.id].late === 0).sort((a, b) => a.name.localeCompare(b.name)),
+    [studentRows, marksByStudent]
+  );
   const perfectStudents = useMemo(
-    () => studentRows.filter(s => s.attendanceRate >= 95).sort((a, b) => b.attendanceRate - a.attendanceRate).slice(0, 5),
-    [studentRows]
+    () => perfectAll.slice(0, 5),
+    [perfectAll]
   );
 
   // Detailed table rows: today's records, sorted/filtered by class section.
@@ -532,7 +557,7 @@ export default function Reports() {
     doc.setFontSize(10);
     doc.text(`Total Students: ${totalStudents}`, marginX, 130);
     doc.text(`Attendance Rate: ${overallLabel}`, marginX + 180, 130);
-    doc.text(`School Days in Range: ${schoolDays}`, marginX + 360, 130);
+    doc.text(`School ${schoolDays === 1 ? 'Day' : 'Days'} in Range: ${schoolDays}`, marginX + 360, 130);
 
     // Table
     autoTable(doc, {
@@ -553,6 +578,33 @@ export default function Reports() {
 
     doc.save(`${exportFilenameBase}.pdf`);
     toast('PDF exported successfully', 'success');
+  };
+
+  const renderRecordRow = (r, i) => {
+    // null = student has no attendance records in range: show an em
+    // dash instead of a computed percentage.
+    const rate = r.attendanceRate;
+    const av = AVA_COLORS[i % AVA_COLORS.length];
+    const initials = (r.name || '—').split(' ').map(n => n[0]).join('').slice(0, 2);
+    return (
+      <tr key={r.studentId || i}>
+        <td>
+          <div className="report-cell-name">
+            <div className={`avatar ${av}`}>{initials}</div>
+            {r.name}
+          </div>
+        </td>
+        <td>{r.class}</td>
+        <td><span className={`badge badge-${r.status}`}>{r.status ? r.status.charAt(0).toUpperCase() + r.status.slice(1) : '—'}</span></td>
+        <td>
+          <div className="report-cell-rate">
+            <div className="report-progress"><div className="report-progress-fill" style={{ width: rate == null ? 0 : `${rate}%`, background: rateColor(rate || 0) }} /></div>
+            <span className="report-rate-value mono">{rate == null ? '—' : `${rate}%`}</span>
+          </div>
+        </td>
+        <td className="mono">{r.timeIn}</td>
+      </tr>
+    );
   };
 
   return (
@@ -601,7 +653,7 @@ export default function Reports() {
         <div className="stat-card s-green tilt-l">
           <span className="tape tl" />
           <div className="icon-box"><TrendingUp size={22} /></div>
-          <div className="stat-info"><h3>{loading || totalRate == null ? '—' : `${totalRate}%`}</h3><p>Attendance Rate</p></div>
+          <div className="stat-info"><h3>{loading || totalRate == null ? '—' : `${totalRate}%`}</h3><p>Attendance Rate</p><p className="report-caption">unmarked pupils count as absent</p></div>
         </div>
         <div className="stat-card s-blue tilt-r">
           <div className="icon-box"><Users size={22} /></div>
@@ -614,12 +666,12 @@ export default function Reports() {
         <div className="stat-card s-yellow tilt-r">
           <span className="tape tr" />
           <div className="icon-box"><Calendar size={22} /></div>
-          <div className="stat-info"><h3>{loading ? '—' : schoolDays}</h3><p>School Days</p></div>
+          <div className="stat-info"><h3>{loading ? '—' : schoolDays}</h3><p>{schoolDays === 1 ? 'School Day' : 'School Days'}</p></div>
         </div>
       </div>
 
       {/* DATE RANGE */}
-      <div className="card report-mb-24 daterange-card">
+      <div className="card report-mb-24 daterange-card no-print">
         <span className="tape tl" />
         <div className="date-range-tabs">
           {['week', 'month', 'term'].map(r => (
@@ -637,6 +689,7 @@ export default function Reports() {
           </div>
         </div>
       </div>
+      <p className="report-caption print-only">Range: {dateRange === 'week' ? 'This Week' : dateRange === 'month' ? 'This Month' : 'This Term'}, {formatLongDate(fromDate)} to {formatLongDate(toDate)}</p>
 
       {/* WEEKLY + MONTHLY CHARTS */}
       <div className="grid-2 report-mb-24">
@@ -644,6 +697,7 @@ export default function Reports() {
           <span className="tape tl" />
           <div className="chart-head">
             <h2>Weekly Attendance</h2>
+            {dateRange !== 'week' && <p className="report-caption">Always the last seven days</p>}
           </div>
           {loading ? (
             <div className="reports-chart-skeleton" />
@@ -651,15 +705,15 @@ export default function Reports() {
             <div className="reports-empty">No attendance recorded for this range yet.</div>
           ) : (
             <ResponsiveContainer width="100%" height={280}>
-              <BarChart data={weeklyData}>
+              <BarChart data={weeklyData} margin={{ top: 4, right: 16, bottom: 0, left: 0 }}>
                 <CartesianGrid strokeDasharray="4 4" stroke="#1F1A12" strokeOpacity={0.18} />
                 <XAxis dataKey="day" fontSize={12} stroke="#1F1A12" />
-                <YAxis fontSize={12} stroke="#1F1A12" />
+                <YAxis fontSize={12} stroke="#1F1A12" allowDecimals={false} />
                 <Tooltip cursor={{ fill: 'rgba(31,26,18,0.06)' }} />
                 <Legend />
-                <Bar dataKey="present" fill="#4FA764" stackId="a" />
-                <Bar dataKey="late"    fill="#EA8534" stackId="a" />
-                <Bar dataKey="absent"  fill="#E04A3F" stackId="a" />
+                <Bar dataKey="present" fill="#4FA764" stackId="a" isAnimationActive={false} />
+                <Bar dataKey="late"    fill="#EA8534" stackId="a" isAnimationActive={false} />
+                <Bar dataKey="absent"  fill="#E04A3F" stackId="a" isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           )}
@@ -682,7 +736,7 @@ export default function Reports() {
                 <XAxis dataKey="day" fontSize={12} stroke="#1F1A12" />
                 <YAxis fontSize={12} domain={monthlyDomain} stroke="#1F1A12" />
                 <Tooltip />
-                <Line type="monotone" dataKey="rate" stroke="#2F75C9" strokeWidth={3} dot={{ fill: '#F2C744', stroke: '#1F1A12', strokeWidth: 2, r: 6 }} activeDot={{ r: 8, fill: '#E04A3F', stroke: '#1F1A12', strokeWidth: 2 }} />
+                <Line type="monotone" dataKey="rate" stroke="#2F75C9" strokeWidth={3} dot={{ fill: '#F2C744', stroke: '#1F1A12', strokeWidth: 2, r: 6 }} activeDot={{ r: 8, fill: '#E04A3F', stroke: '#1F1A12', strokeWidth: 2 }} isAnimationActive={false} />
               </LineChart>
             </ResponsiveContainer>
           )}
@@ -704,7 +758,7 @@ export default function Reports() {
             <div className="pie-container">
               <ResponsiveContainer width="100%" height={250}>
                 <PieChart>
-                  <Pie data={pieData} cx="50%" cy="50%" innerRadius={60} outerRadius={92} dataKey="value" stroke="#1F1A12" strokeWidth={2} label={({ name, value }) => `${name}: ${value}`}>
+                  <Pie data={pieData} cx="50%" cy="50%" innerRadius={60} outerRadius={92} dataKey="value" stroke="#1F1A12" strokeWidth={2} label={({ name, value }) => `${name}: ${value}`} isAnimationActive={false}>
                     {pieData.map((entry, i) => <Cell key={i} fill={PIE_COLORS[i]} />)}
                   </Pie>
                   <Tooltip />
@@ -729,16 +783,16 @@ export default function Reports() {
           {loading ? (
             <div className="reports-chart-skeleton" />
           ) : classCompareData.length === 0 ? (
-            <div className="reports-empty">No attendance taken today.</div>
+            <div className="reports-empty">No attendance recorded in this range yet.</div>
           ) : (
             <ResponsiveContainer width="100%" height={280}>
-              <BarChart data={classCompareData} layout="vertical">
+              <BarChart data={classCompareData} layout="vertical" margin={{ top: 4, right: 28, bottom: 0, left: 8 }}>
                 <CartesianGrid strokeDasharray="4 4" stroke="#1F1A12" strokeOpacity={0.18} />
-                <XAxis type="number" domain={[0, 100]} fontSize={12} stroke="#1F1A12" />
+                <XAxis type="number" domain={[0, 100]} fontSize={12} stroke="#1F1A12" allowDecimals={false} />
                 <YAxis type="category" dataKey="name" fontSize={12} width={80} stroke="#1F1A12" />
                 <Tooltip cursor={{ fill: 'rgba(31,26,18,0.06)' }} />
-                <Bar dataKey="rate">
-                  {classCompareData.map((entry, i) => <Cell key={i} fill={CLASS_COLORS[i % CLASS_COLORS.length]} />)}
+                <Bar dataKey="rate" isAnimationActive={false}>
+                  {classCompareData.map((entry, i) => <Cell key={i} fill={classColorByName(entry.className)} />)}
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
@@ -752,13 +806,14 @@ export default function Reports() {
         <div className="card-header chart-head">
           <div>
             <h2>Detailed Records</h2>
+            <p className="report-caption">Today's records only</p>
           </div>
-          <select className="search-input report-class-select" value={activeFilterClass} onChange={e => setFilterClass(e.target.value)}>
+          <select className="search-input report-class-select no-print" value={activeFilterClass} onChange={e => setFilterClass(e.target.value)}>
             <option value="all">All Classes</option>
             {classList.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
           </select>
         </div>
-        <table>
+        <table className="screen-only-table">
           <thead>
             <tr>
               <th className="sortable" onClick={() => handleSort('name')}>Student {renderSortIcon('name')}</th>
@@ -773,35 +828,19 @@ export default function Reports() {
               <tr><td colSpan={5} className="empty-state">Loading records…</td></tr>
             ) : paged.length === 0 ? (
               <tr><td colSpan={5} className="empty-state">No records match your filter.</td></tr>
-            ) : paged.map((a, i) => {
-              // null = student has no attendance records in range: show an em
-              // dash instead of a computed percentage.
-              const rate = a.attendanceRate;
-              const av = AVA_COLORS[i % AVA_COLORS.length];
-              const initials = (a.name || '—').split(' ').map(n => n[0]).join('').slice(0, 2);
-              return (
-                <tr key={a.studentId || i}>
-                  <td>
-                    <div className="report-cell-name">
-                      <div className={`avatar ${av}`}>{initials}</div>
-                      {a.name}
-                    </div>
-                  </td>
-                  <td>{a.class}</td>
-                  <td><span className={`badge badge-${a.status}`}>{a.status ? a.status.charAt(0).toUpperCase() + a.status.slice(1) : '—'}</span></td>
-                  <td>
-                    <div className="report-cell-rate">
-                      <div className="report-progress"><div className="report-progress-fill" style={{ width: rate == null ? 0 : `${rate}%`, background: rateColor(rate || 0) }} /></div>
-                      <span className="report-rate-value mono">{rate == null ? '—' : `${rate}%`}</span>
-                    </div>
-                  </td>
-                  <td className="mono">{a.timeIn}</td>
-                </tr>
-              );
-            })}
+            ) : paged.map(renderRecordRow)}
           </tbody>
         </table>
         <Pagination currentPage={page} totalPages={totalPages} onPageChange={setPage} />
+        <table className="print-only-table">
+          <thead>
+            <tr><th>Student</th><th>Class</th><th>Status</th><th>Attendance Rate</th><th>Time In</th></tr>
+          </thead>
+          <tbody>
+            {filteredAttendance.map(renderRecordRow)}
+          </tbody>
+        </table>
+        <p className="report-caption print-only">Today's records: {filteredAttendance.length} of {detailedRows.length}</p>
       </div>
 
       {/* MOST ABSENT + PERFECT */}
@@ -810,6 +849,7 @@ export default function Reports() {
           <span className="tape tl" />
           <div className="chart-head">
             <h2>Needs Attention</h2>
+            <p className="report-caption">Showing {mostAbsent.length} of {needsAttentionAll.length} pupils; rate under 85 percent over the marked days</p>
           </div>
           <div className="report-table-scroll">
             <table>
@@ -839,6 +879,7 @@ export default function Reports() {
           <span className="tape tr" />
           <div className="chart-head">
             <h2>Perfect Attendance</h2>
+            <p className="report-caption">Showing {perfectStudents.length} of {perfectAll.length} pupils; no absence and no late mark in the range</p>
           </div>
           <div className="report-table-scroll">
             <table>

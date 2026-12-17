@@ -255,6 +255,11 @@
   overflow: visible;
 }
 
+/* Small explanatory line under a heading or a figure (fix run 2026-12-06) */
+.reports-page .report-caption { display: block; font-family: var(--accent); font-size: 13px; line-height: 1.3; color: var(--ink-faint); margin: 2px 0 6px 0; }
+/* Shown on paper only (fix run 2026-12-06) */
+.reports-page .print-only, .reports-page .print-only-table { display: none; }
+
 /* Mini progress in detailed records — cut-paper, ink border */
 .report-progress {
   width: 90px;
@@ -498,6 +503,35 @@
     color: #000 !important;
     padding: 0 !important;
   }
+
+  /* Fix run 2026-12-06: one chart per row, scaled to the page; controls hidden; whole table and lists on paper */
+  .reports-page .screen-only-table { display: none !important; }
+  .reports-page .print-only { display: block !important; }
+  .reports-page .print-only-table { display: table !important; }
+  .reports-page .print-only-table th,
+  .reports-page .print-only-table td { padding: 4px 8px !important; font-size: 11px; }
+  .reports-page .print-only-table thead { display: table-header-group; }
+  .reports-page .grid-2 { grid-template-columns: 1fr !important; }
+  .reports-page .recharts-responsive-container,
+  .reports-page .recharts-responsive-container > div,
+  .reports-page .recharts-wrapper { width: 100% !important; height: auto !important; }
+  .reports-page .recharts-surface { width: 100% !important; height: auto !important; }
+  .reports-page .card.list-card { max-height: none !important; }
+  .reports-page .report-table-scroll { overflow: visible !important; max-height: none !important; }
+  .reports-page .card.table-card { page-break-inside: auto !important; }
+  .reports-page .report-progress,
+  .reports-page .report-progress-fill,
+  .reports-page .badge,
+  .reports-page .badge-present,
+  .reports-page .badge-absent,
+  .reports-page .badge-late,
+  .reports-page .stat-card,
+  .reports-page .stat-card * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .reports-page .stat-card .icon-box,
+  .reports-page .stat-card .icon-box svg { color: #000 !important; }
 
   /* Make sure long tables paginate sensibly */
   .reports-page table { page-break-inside: auto; }
