@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --mode manual-student-entry --port 5176 --strictPort",
+    "dev": "vite",
     "build": "vite build --mode manual-student-entry",
     "lint": "eslint .",
     "preview": "vite preview --mode manual-student-entry --port 5177 --strictPort"
