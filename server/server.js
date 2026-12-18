@@ -30,10 +30,23 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 
 // Camera source passed as --camera to both the recognition script and the
-// enrollment script. One value for both so enrolment and recognition always
-// open the same camera. May be a device index ('0') or an RTSP URL that
-// carries credentials — never log it raw; use maskCameraSource().
-const CAMERA_SOURCE = process.env.CAMERA_INDEX || '0';
+// enrollment script. One value per start for both so enrolment and
+// recognition always open the same camera. May be a device index ('0') or an
+// RTSP URL that carries credentials — never log it raw; use maskCameraSource().
+// The camera choice is read afresh on every camera start (not once at boot), so
+// switching between a USB webcam index and an RTSP address needs no restart:
+// edit the CAMERA_INDEX line in server/.env, then Stop AI and Start AI.
+// The last CAMERA_INDEX line in server/.env wins; without one, the value from
+// the real environment is used; without that, camera 0.
+function cameraSource() {
+  try {
+    const envPath = path.join(__dirname, '.env');
+    const parsed = require('dotenv').parse(fs.readFileSync(envPath, 'utf8'));
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/).filter((l) => l.startsWith('CAMERA_INDEX='));
+    if (lines.length) return lines[lines.length - 1].slice('CAMERA_INDEX='.length).trim() || parsed.CAMERA_INDEX || process.env.CAMERA_INDEX || '0';
+  } catch { /* no readable .env: fall through */ }
+  return process.env.CAMERA_INDEX || '0';
+}
 
 // Hide RTSP credentials: mask everything between '://' and the LAST '@'
 // (passwords may themselves contain '@').
@@ -2300,6 +2313,7 @@ app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
 // /api/ai/start has always produced: 409 already running, 500 missing
 // venv/script. Resolves { pid, startedAt } on success.
 async function startAiProcess(req) {
+  const cameraSourceArg = cameraSource();
   if (aiProcess && aiProcess.exitCode === null) {
     const err = new Error('AI service already running');
     err.status = 409;
@@ -2321,11 +2335,11 @@ async function startAiProcess(req) {
   // Detection size + match threshold come from the Admin Panel's settings
   // row (cached, fail-safe defaults), so the admin tunes them without code.
   const settings = await getAppSettings();
-  console.log(`[AI] start: camera=${maskCameraSource(CAMERA_SOURCE)} det_size=${settings.det_size} threshold=${settings.match_threshold}`);
+  console.log(`[AI] start: camera=${maskCameraSource(cameraSourceArg)} det_size=${settings.det_size} threshold=${settings.match_threshold}`);
 
   const child = spawn(pythonExe, [
     '-u', script,
-    '--camera', CAMERA_SOURCE,
+    '--camera', cameraSourceArg,
     '--det-size', String(settings.det_size),
     '--threshold', String(settings.match_threshold),
     '--classroom', String(settings.classroom_label),
@@ -2554,6 +2568,7 @@ app.delete('/api/ai/process', requireAdmin, (req, res) => {
 // CLI enrollment or a browser enrollment session is active, and while it
 // runs the browser session start and DELETE /api/ai/enrolled/:name refuse.
 app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
+  const cameraSourceArg = cameraSource();
   const { student_id } = req.body || {};
   if (!student_id) return res.status(400).json({ error: 'student_id required' });
   if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
@@ -2620,7 +2635,7 @@ async function spawnCliEnroll(req, res, student_id) {
   const script = path.join(aiDir, 'enroll_student.py');
   if (!fs.existsSync(script)) { res.status(500).json({ error: 'Enrollment script missing' }); return; }
 
-  console.log(`[AI] enroll: camera=${maskCameraSource(CAMERA_SOURCE)}`);
+  console.log(`[AI] enroll: camera=${maskCameraSource(cameraSourceArg)}`);
   const child = spawn(pythonExe, [
     '-u', script,
     '--name', student.full_name,
@@ -2629,7 +2644,7 @@ async function spawnCliEnroll(req, res, student_id) {
     // the embedding, so detections can resolve students by id — unambiguous
     // even for namesakes — instead of falling back to name matching.
     '--student-id', String(student.id),
-    '--camera', CAMERA_SOURCE,
+    '--camera', cameraSourceArg,
     // The admin picked this student deliberately, so a re-enrollment replaces
     // the stored embedding in place instead of tripping the duplicate guard
     // (the old interactive prompt crashed under stdio:'ignore' — EOFError).
