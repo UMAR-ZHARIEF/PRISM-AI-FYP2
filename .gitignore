@@ -46,3 +46,6 @@ ai-service/edge/ai.test.pid
 Thumbs.db
 
 .playwright-mcp/
+
+# Accuracy test output: participant names and, with --snapshots, face images
+accuracy-results/
