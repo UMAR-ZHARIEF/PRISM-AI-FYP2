@@ -739,8 +739,8 @@ export default function Dashboard() {
       setBulkProgress({ done: Math.min(i + CHUNK, rows.length), total: rows.length });
     }
 
-    // One audit row for the whole action (audit_logs INSERT is open to any
-    // authenticated user, so this never blocks the UI on RLS).
+    // One audit row for the whole action. RLS (0017) only accepts it when
+    // actor_id is the signed-in staff user; a failure is logged, never shown.
     const { error: auditError } = await supabase.from('audit_logs').insert({
       actor_id: user ? user.id : null,
       action: 'attendance.bulk_present',
@@ -852,7 +852,7 @@ export default function Dashboard() {
     }
 
     // Audit trail row for this edit (same shape as the bulk action's audit
-    // above; audit_logs INSERT is open to any authenticated user).
+    // above; RLS requires actor_id to be the signed-in staff user).
     const { error: auditError } = await supabase.from('audit_logs').insert({
       actor_id: user ? user.id : null,
       action: 'attendance.edit',

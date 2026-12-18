@@ -448,6 +448,11 @@ export default function StudentProfile() {
       status: editStatus,
       arrival_time: arrivalForDb,
       notes: trimmedNotes.length > 0 ? trimmedNotes : null,
+      // RLS (0017) only accepts a browser write whose marked_by is the
+      // signed-in staff user; the editor becomes the marker, as on the
+      // Dashboard edit. Without this, editing a row the AI or another
+      // teacher marked is refused.
+      marked_by: user ? user.id : null,
     };
 
     const { error: updateErr } = await supabase
