@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run lint)",
+      "Bash(node --check server/server.js)"
+    ],
+    "deny": [
+      "Read(./server/.env)",
+      "Read(./server/.env.manual-student-entry)",
+      "Read(./PRISM-ai--web/.env.local)",
+      "Read(./PRISM-ai--web/.env.manual-student-entry.local)",
+      "Read(./.manual-student-entry/**)"
+    ]
+  }
+}
