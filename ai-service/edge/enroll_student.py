@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -71,9 +72,37 @@ def load_database():
 
 
 def save_database(db):
-    """Save enrolled students to local JSON file."""
-    with open(DB_PATH, "w", encoding="utf-8") as f:
-        json.dump(db, f, indent=2, ensure_ascii=False)
+    """Save enrolled students to local JSON file, atomically.
+
+    Writes a uniquely named temp file in the same directory, fsyncs it, then
+    os.replace()s it over the original, so a crash mid-write can never leave
+    a truncated enrolled_students.json behind. On Windows the replace can
+    briefly fail with PermissionError while another process (Express or the
+    recognition script) has the file open, so it is retried a few times.
+    """
+    db_path = Path(DB_PATH)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{db_path.name}.", suffix=".tmp", dir=str(db_path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(db, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, db_path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def add_student(db, name, class_name, embedding, student_uuid=None):
@@ -340,6 +369,20 @@ def main():
         print("\n[FAILED] Enrollment failed. No embedding captured.")
         sys.exit(1)
     
+    # Capture takes seconds, and another writer (the admin's remove-face
+    # route, or a browser enrollment) may have changed the file meanwhile.
+    # Re-load it now and merge the new entry into the fresh copy instead of
+    # writing back the stale one read before capture. Same matching rule
+    # (find_existing_entry: UUID first, unlinked legacy name fallback).
+    db = load_database()
+    if not isinstance(db.get("students"), list):
+        db["students"] = []
+    existing = find_existing_entry(db["students"], args.name, args.student_id)
+    if existing and not args.overwrite:
+        print(f"[FAILED] Student '{args.name}' was enrolled while capturing (ID: {existing['id']}).")
+        print("         Re-run with --overwrite to replace the stored embedding.")
+        sys.exit(2)
+
     if existing:
         # Re-enrollment: replace in place, keep the id, and refresh the class
         # in case the student moved sections since the first enrollment.

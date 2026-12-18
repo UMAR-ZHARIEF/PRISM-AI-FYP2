@@ -2188,13 +2188,18 @@ app.get('/api/ai/enrolled', requireStaff, (req, res) => {
 // entries that were enrolled before UUID linking and carry no student_uuid,
 // so a namesake's enrollment is never removed by mistake. The
 // read-modify-write runs inside withEnrollJsonLock so it cannot interleave
-// with a browser enrollment finishing at the same time. A running AI keeps
+// with a browser enrollment finishing at the same time, and it is refused
+// (409) while a CLI enrollment child is running, because that child writes
+// the file itself, outside the lock. A running AI keeps
 // its in-memory copy until the next start — the response says so and the UI
 // relays it.
 app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
   const target = (req.params.name || '').trim().toLowerCase();
   const uuid = String(req.query.student_uuid || '').trim();
   if (!target && !uuid) return res.status(400).json({ error: 'Student name required' });
+  if (cliEnrollBusy()) {
+    return res.status(409).json({ error: 'A face enrollment is in progress; try again when it finishes' });
+  }
   try {
     const outcome = await withEnrollJsonLock(async () => {
       const dbPath = enrolledDbPath();
@@ -2215,7 +2220,7 @@ app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
       if (idx === -1) return { status: 404, error: 'That student has no enrolled face' };
       const [removed] = students.splice(idx, 1);
       json.students = students;
-      fs.writeFileSync(dbPath, JSON.stringify(json, null, 2), 'utf-8');
+      writeJsonAtomic(dbPath, json);
       return { removed };
     });
     if (!outcome.removed) return res.status(outcome.status).json({ error: outcome.error });
@@ -2488,10 +2493,35 @@ app.delete('/api/ai/process', requireAdmin, (req, res) => {
 // Blocks for ~5–10s until the Python child exits; the response carries the result.
 // Admin-only — we do NOT allow teachers here because enrollment writes face
 // embeddings to enrolled_students.json, which is a sensitive operation.
+// The Python child writes that file itself, outside withEnrollJsonLock, so
+// it must never overlap another writer: it is refused (409) while another
+// CLI enrollment or a browser enrollment session is active, and while it
+// runs the browser session start and DELETE /api/ai/enrolled/:name refuse.
 app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
   const { student_id } = req.body || {};
   if (!student_id) return res.status(400).json({ error: 'student_id required' });
   if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+  if (cliEnrollBusy()) {
+    return res.status(409).json({ error: 'Another face enrollment is already running' });
+  }
+  if (browserEnrollActive()) {
+    return res.status(409).json({ error: 'A browser enrollment session is active; finish or cancel it first' });
+  }
+  // Claimed synchronously (before the Supabase awaits below) so two clicks
+  // cannot both pass the check. Released on every early return and when the
+  // child exits or fails to spawn.
+  cliEnrollStarting = true;
+  try {
+    await spawnCliEnroll(req, res, student_id);
+  } finally {
+    cliEnrollStarting = false;
+  }
+});
+
+// Lookup, consent gate and spawn for POST /api/ai/enroll. Either replies with
+// an error, or spawns the child and records it in cliEnrollChild (its exit
+// handler sends the response).
+async function spawnCliEnroll(req, res, student_id) {
 
   // Look up the student's name + class section name from Supabase
   const { data: student, error } = await supabase
@@ -2499,7 +2529,7 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     .select('full_name, class_section:class_sections(name)')
     .eq('id', student_id)
     .maybeSingle();
-  if (error || !student) return res.status(404).json({ error: 'Student not found' });
+  if (error || !student) { res.status(404).json({ error: 'Student not found' }); return; }
 
   // Server-side PDPA consent gate (defect L2: this legacy endpoint used to
   // trust the client for this). Mirrors /api/ai/enroll/session exactly: the
@@ -2514,22 +2544,25 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     .limit(1);
   if (consentErr) {
     console.error('[ai/enroll] consent lookup failed:', consentErr.message);
-    return res.status(500).json({ error: 'Failed to check biometric consent' });
+    res.status(500).json({ error: 'Failed to check biometric consent' });
+    return;
   }
   const consented = Array.isArray(consentRows) && consentRows.length > 0 && consentRows[0].granted === true;
   if (!consented) {
-    return res.status(403).json({ error: 'Parent biometric consent not granted' });
+    res.status(403).json({ error: 'Parent biometric consent not granted' });
+    return;
   }
 
   // Don't allow concurrent enrollments alongside the recognition script.
   // Both grab the same webcam (/dev/video0) and would deadlock.
   if (aiProcess && aiProcess.exitCode === null) {
-    return res.status(409).json({ error: 'Stop the AI service first before enrolling' });
+    res.status(409).json({ error: 'Stop the AI service first before enrolling' });
+    return;
   }
 
   const { aiDir, pythonExe } = aiPaths();
   const script = path.join(aiDir, 'enroll_student.py');
-  if (!fs.existsSync(script)) return res.status(500).json({ error: 'Enrollment script missing' });
+  if (!fs.existsSync(script)) { res.status(500).json({ error: 'Enrollment script missing' }); return; }
 
   console.log(`[AI] enroll: camera=${maskCameraSource(CAMERA_SOURCE)}`);
   const child = spawn(pythonExe, [
@@ -2552,6 +2585,12 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     // PRISM_ENROLLED_DB: write to the same file Express reads (test file in AI_TEST_MODE).
     env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PRISM_ENROLLED_DB: enrolledDbPath() },
   });
+  // Track it synchronously, before any spawn 'error' (emitted on nextTick)
+  // can fire, so the busy flag is always released.
+  cliEnrollChild = child;
+  const release = () => { if (cliEnrollChild === child) cliEnrollChild = null; };
+  child.on('exit', release);
+  child.on('error', release);
 
   let stdout = '';
   let stderr = '';
@@ -2567,6 +2606,7 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
   });
 
   child.on('exit', (code) => {
+    if (res.headersSent) return; // 'error' already replied
     if (code === 0) {
       logAudit(req.actor.id, 'face.enroll', student_id, { name: student.full_name });
       res.json({ success: true, message: `Enrolled ${student.full_name}` });
@@ -2581,8 +2621,8 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
       });
     }
   });
-  child.on('error', (e) => res.status(500).json({ error: e.message }));
-});
+  child.on('error', (e) => { if (!res.headersSent) res.status(500).json({ error: e.message }); });
+}
 
 // ── Browser enrollment sessions (Phase 1) ────────────────────────────────
 // In-browser enrollment: the admin's webcam (in the React page) captures the
@@ -2611,15 +2651,65 @@ const ENROLL_REQUIRED_CAPTURES = 5;
 // children, mapped to the same user-facing message below).
 const ENROLL_HELPER_START_TIMEOUT_MS = 45 * 1000;
 
-// Serialize writes to enrolled_students.json through a promise chain. The CLI
-// fallback (POST /api/ai/enroll) is the only other writer, and it can never
-// overlap a browser session: it is refused while the recognition AI runs
-// (409 rule), and this chain additionally orders concurrent completions.
+// Serialize Express's own writes to enrolled_students.json (browser
+// enrollment completion and DELETE /api/ai/enrolled/:name) through a promise
+// chain. The CLI fallback (POST /api/ai/enroll) spawns enroll_student.py,
+// which writes the file itself OUTSIDE this lock, so it is kept apart by
+// mutual exclusion instead: the CLI route refuses while a browser session
+// (or another CLI enrollment) is active, and the session start and the
+// delete route refuse while a CLI child runs. enroll_student.py also
+// re-reads the file right before saving rather than writing a stale copy.
 let enrollJsonWriteChain = Promise.resolve();
 function withEnrollJsonLock(fn) {
   const run = enrollJsonWriteChain.then(fn, fn);
   enrollJsonWriteChain = run.then(() => {}, () => {});
   return run;
+}
+
+// CLI enrollment (POST /api/ai/enroll) state. cliEnrollStarting covers the
+// Supabase lookups before the spawn; cliEnrollChild is the running child.
+let cliEnrollChild = null;
+let cliEnrollStarting = false;
+function cliEnrollBusy() {
+  return cliEnrollStarting || !!(cliEnrollChild && cliEnrollChild.exitCode === null);
+}
+function browserEnrollActive() {
+  return enrollSessionStarting || !!(enrollSession && enrollSession.child.exitCode === null);
+}
+
+// Write JSON so a crash can never leave a truncated file: write a uniquely
+// named temp file in the same directory, fsync it, then rename it over the
+// original (rename within one volume is atomic, and fs.renameSync replaces
+// an existing file on NTFS too). On Windows the rename can fail briefly with
+// EPERM/EBUSY/EACCES while another process has the target open, so it is
+// retried a few times before giving up. Same format as before: indent 2,
+// raw UTF-8 (matches enroll_student.save_database, ensure_ascii=False).
+function writeJsonAtomic(filePath, data) {
+  const dir = path.dirname(filePath);
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  const fd = fs.openSync(tmp, 'wx');
+  try {
+    try {
+      fs.writeSync(fd, JSON.stringify(data, null, 2), null, 'utf-8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const retryable = new Set(['EPERM', 'EBUSY', 'EACCES']);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, filePath);
+        return;
+      } catch (e) {
+        if (!retryable.has(e.code) || attempt >= 4) throw e;
+        // Brief synchronous back-off (50, 100, 150, 200 ms).
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (attempt + 1));
+      }
+    }
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) { /* already gone */ }
+    throw e;
+  }
 }
 
 // time.strftime("%Y-%m-%dT%H:%M:%S") equivalent in LOCAL time, the exact
@@ -2679,6 +2769,11 @@ app.post('/api/ai/enroll/session', requireAdmin, async (req, res) => {
   // a new one; the frame endpoint clears the stale state on its next call.
   if (enrollSessionStarting || (enrollSession && enrollSession.child.exitCode === null)) {
     return res.status(409).json({ error: 'An enrollment session is already active' });
+  }
+  // The CLI enrollment child writes enrolled_students.json outside
+  // withEnrollJsonLock, so a browser session must not start alongside it.
+  if (cliEnrollBusy()) {
+    return res.status(409).json({ error: 'A CLI face enrollment is running; try again when it finishes' });
   }
   enrollSessionStarting = true;
   try {
@@ -2927,8 +3022,9 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
       // Same save rule as enroll_student.save_database: indent 2, raw UTF-8
       // (JSON.stringify leaves non-ASCII unescaped, matching
       // ensure_ascii=False). Written inside the lock so the whole
-      // read-modify-write cycle is atomic.
-      fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf-8');
+      // read-modify-write cycle is serialized, and via a temp file + rename
+      // so a crash cannot leave the file truncated.
+      writeJsonAtomic(dbPath, db);
       return result;
     });
   } catch (e) {
