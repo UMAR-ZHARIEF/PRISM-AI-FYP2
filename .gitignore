@@ -35,6 +35,11 @@ ai-service/**/*.pyc
 
 # Face embeddings (biometric data — never commit)
 ai-service/edge/enrolled_students.json
+ai-service/edge/enrolled_students.test.json
+
+# AI child pid files (production + AI_TEST_MODE)
+ai-service/edge/ai.pid
+ai-service/edge/ai.test.pid
 
 # Mac/Windows OS files
 .DS_Store

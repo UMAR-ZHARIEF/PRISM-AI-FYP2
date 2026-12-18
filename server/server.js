@@ -306,20 +306,57 @@ async function scheduleCrashAutoRestart(exitCode) {
   }
 }
 
+// AI_TEST_MODE=true lifts the manual-entry AI block (see the /api/ai gate
+// below). Declared up here because the AI paths/port depend on it: a test run
+// must never share the production enrollment file, pid file or stream port.
+const AI_TEST_MODE = process.env.AI_TEST_MODE === 'true';
+
+const AI_EDGE_DIR = path.join(__dirname, '..', 'ai-service', 'edge');
+const PROD_ENROLLED_DB = path.join(AI_EDGE_DIR, 'enrolled_students.json');
+
 function aiPaths() {
-  const aiDir = path.join(__dirname, '..', 'ai-service', 'edge');
+  const aiDir = AI_EDGE_DIR;
   const pythonExe = os.platform() === 'win32'
     ? path.join(aiDir, 'venv', 'Scripts', 'python.exe')
     : path.join(aiDir, 'venv', 'bin', 'python');
   const script = path.join(aiDir, 'face_recognition.py');
-  const pidPath = path.join(aiDir, 'ai.pid');
+  const pidPath = path.join(aiDir, AI_TEST_MODE ? 'ai.test.pid' : 'ai.pid');
   return { aiDir, pythonExe, script, pidPath };
 }
 
-// Port the Python child's MJPEG live-stream server listens on (face_recognition.py
-// --stream-port default). If something still holds this port after a server
+// The single source of truth for the face-enrollment file. Production uses
+// ai-service/edge/enrolled_students.json; AI_TEST_MODE uses a separate file
+// (enrolled_students.test.json, or PRISM_ENROLLED_DB, relative to
+// ai-service/edge). The same path is handed to every Python child via the
+// PRISM_ENROLLED_DB env var so Express and Python always agree.
+const ENROLLED_DB_PATH = (() => {
+  if (!AI_TEST_MODE) return PROD_ENROLLED_DB;
+  const override = String(process.env.PRISM_ENROLLED_DB || '').trim();
+  const p = path.resolve(AI_EDGE_DIR, override || 'enrolled_students.test.json');
+  if (p === path.resolve(PROD_ENROLLED_DB)) {
+    throw new Error('PRISM_ENROLLED_DB must not point at the production enrolled_students.json while AI_TEST_MODE=true.');
+  }
+  return p;
+})();
+function enrolledDbPath() {
+  return ENROLLED_DB_PATH;
+}
+
+// Port the Python child's MJPEG live-stream server listens on (passed as
+// face_recognition.py --stream-port). Production keeps 5174; AI_TEST_MODE
+// defaults to 5175 so a test run never collides with the production AI.
+// AI_PORT overrides either. If something still holds this port after a server
 // restart, an orphaned Python process survived its parent Express process.
-const AI_PORT = 5174;
+const AI_PORT = (() => {
+  const fallback = AI_TEST_MODE ? 5175 : 5174;
+  const raw = String(process.env.AI_PORT || '').trim();
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new Error(`AI_PORT must be an integer port (1-65535), got "${raw}".`);
+  }
+  return n;
+})();
 
 // Read/clear the ai.pid file written by /api/ai/start. Both swallow errors:
 // a missing or unreadable pid file just means "no PID recorded".
@@ -596,13 +633,16 @@ async function resolveEngagementStudent(det) {
       .eq('id', detUuid)
       .maybeSingle();
     if (uuidErr) {
+      // Not cached: a transient error may succeed on the next tick.
       console.warn(`[engagement] UUID lookup error for ${detUuid}:`, uuidErr.message);
-    } else if (byUuid) {
-      student = byUuid;
+      return null;
     }
+    student = byUuid || null;
   }
 
-  if (!student) {
+  // Name fallback only for legacy name-only enrollments: an unresolved UUID
+  // must never be re-matched by name (it could pick a namesake).
+  if (!student && !detUuid) {
     const { data: matches, error: lookupErr } = await supabase
       .from('students')
       .select('id, full_name, class_section_id, class_section:class_sections(name)')
@@ -964,9 +1004,9 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // this branch. AI_TEST_MODE=true lifts the block for a live camera test; the
 // isolation guard above has already proved we are on the TEST project, so AI
 // detections can only ever land there.
-const AI_TEST_MODE = process.env.AI_TEST_MODE === 'true';
 if (AI_TEST_MODE) {
   console.log('[AI] AI_TEST_MODE=true: camera detections ENABLED (test project only)');
+  console.log(`[AI] AI_TEST_MODE: enrollment file ${path.basename(enrolledDbPath())}, pid file ${path.basename(aiPaths().pidPath)}, stream port ${AI_PORT}`);
 } else {
   app.use('/api/ai', requireStaff, (req, res, next) => {
     if (req.method === 'GET' && req.path === '/process') {
@@ -1154,7 +1194,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
         // 2) UUID-first resolution (#18): new enrollments carry the students.id
         //    straight through the camera payload, which is exact even when
         //    several students share a name. Only fall back to name matching
-        //    when the UUID is missing (old enrollments) or doesn't resolve.
+        //    when the UUID is missing (old, name-only enrollments).
         const detUuid = String(det.student_uuid || '').trim();
         if (detUuid) {
           const { data: byUuid, error: uuidErr } = await supabase
@@ -1162,14 +1202,20 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
             .select('id, year_num, class_section:class_sections(name, year_num)')
             .eq('id', detUuid)
             .maybeSingle();
+          // A UUID-linked enrollment is authoritative: if it does not resolve
+          // (lookup error, or the id is not in THIS database) skip the
+          // detection instead of falling back to the name match, which could
+          // mark a namesake present.
           if (uuidErr) {
-            console.warn(`[Supabase] UUID lookup error for ${detUuid}:`, uuidErr.message);
-          } else if (byUuid) {
-            student = byUuid;
-            console.log(`[Supabase] "${bareName}" resolved by student_uuid → ${student.id}`);
-          } else {
-            console.warn(`[Supabase] student_uuid ${detUuid} not found — falling back to name lookup for "${bareName}"`);
+            console.warn(`[Supabase] UUID lookup error for ${detUuid} ("${bareName}") — skipping detection:`, uuidErr.message);
+            continue;
           }
+          if (!byUuid) {
+            console.warn(`[Supabase] student_uuid ${detUuid} not found for "${bareName}" — skipping detection (no name fallback for UUID-linked enrollments)`);
+            continue;
+          }
+          student = byUuid;
+          console.log(`[Supabase] "${bareName}" resolved by student_uuid → ${student.id}`);
         }
 
         // 3) Name-based fallback: look up the student by full_name
@@ -2061,7 +2107,7 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
   };
   if (running) {
     const pid = processSnapshot.pid;
-    const streamReady = await probeMjpegStream();
+    const streamReady = await probeMjpegStream({ port: AI_PORT });
     // The child may have exited while the bounded readiness probe was waiting.
     const stillRunning = !!(aiProcess && aiProcess.pid === pid && aiProcess.exitCode === null);
     return res.json({ running: stillRunning, streamReady: stillRunning && streamReady, orphan: false, pid: stillRunning ? pid : null, ...baseState });
@@ -2071,7 +2117,7 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
     if (portPid) {
       return res.json({
         running: true,
-        streamReady: await probeMjpegStream(),
+        streamReady: await probeMjpegStream({ port: AI_PORT }),
         orphan: true,
         pid: portPid,
         ...baseState,
@@ -2089,8 +2135,7 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
 // not be world-readable now that the frontend hooks send the JWT anyway.
 app.get('/api/ai/enrolled', requireStaff, (req, res) => {
   try {
-    const { aiDir } = aiPaths();
-    const dbPath = path.join(aiDir, 'enrolled_students.json');
+    const dbPath = enrolledDbPath();
     if (!fs.existsSync(dbPath)) {
       return res.json({ enrolled: [] });
     }
@@ -2124,7 +2169,7 @@ app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
   if (!target && !uuid) return res.status(400).json({ error: 'Student name required' });
   try {
     const outcome = await withEnrollJsonLock(async () => {
-      const dbPath = path.join(aiPaths().aiDir, 'enrolled_students.json');
+      const dbPath = enrolledDbPath();
       if (!fs.existsSync(dbPath)) return { status: 404, error: 'No faces enrolled yet' };
       const json = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
       const students = Array.isArray(json.students) ? json.students : [];
@@ -2195,6 +2240,7 @@ async function startAiProcess(req) {
     '--det-size', String(settings.det_size),
     '--threshold', String(settings.match_threshold),
     '--classroom', String(settings.classroom_label),
+    '--stream-port', String(AI_PORT),
   ], {
     cwd: aiDir,
     windowsHide: false, // let the OpenCV window be visible
@@ -2207,6 +2253,8 @@ async function startAiProcess(req) {
       PYTHONUTF8: '1',
       // Post detections back to THIS server's port (3002 on the test branch).
       PRISM_API_URL: `http://localhost:${PORT}/api/attendance`,
+      // Enrollment file the recognizer loads (separate file in AI_TEST_MODE).
+      PRISM_ENROLLED_DB: enrolledDbPath(),
     },
   });
 
@@ -2473,7 +2521,8 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     cwd: aiDir,
     windowsHide: false,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+    // PRISM_ENROLLED_DB: write to the same file Express reads (test file in AI_TEST_MODE).
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PRISM_ENROLLED_DB: enrolledDbPath() },
   });
 
   let stdout = '';
@@ -2804,7 +2853,7 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
   let writeResult;
   try {
     writeResult = await withEnrollJsonLock(async () => {
-      const dbPath = path.join(aiPaths().aiDir, 'enrolled_students.json');
+      const dbPath = enrolledDbPath();
       // Same load rule as enroll_student.load_database: a missing file is an
       // empty database, and students must be a list.
       let db = { students: [] };

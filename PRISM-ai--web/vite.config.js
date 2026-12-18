@@ -19,6 +19,14 @@ export default defineConfig(({ mode }) => {
           target: 'http://127.0.0.1:3002',
           changeOrigin: true,
         },
+        // Live MJPEG stream from face_recognition.py (Camera.jsx <img src="/stream">).
+        // This branch runs the AI in AI_TEST_MODE, whose stream port defaults
+        // to 5175 (production uses 5174); VITE_AI_STREAM_PORT overrides it and
+        // must match the server's AI_PORT if that is set.
+        '/stream': {
+          target: `http://127.0.0.1:${env.VITE_AI_STREAM_PORT || '5175'}`,
+          changeOrigin: true,
+        },
       },
     },
   }

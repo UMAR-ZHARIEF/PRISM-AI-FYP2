@@ -57,7 +57,9 @@ def init_face_app(det_size=(640, 640)):
 
 # ── Database (Local JSON) ────────────────────────────────────────────────────
 
-DB_PATH = Path(__file__).parent / "enrolled_students.json"
+# PRISM_ENROLLED_DB lets the Express server point this at a separate file
+# (AI_TEST_MODE uses enrolled_students.test.json); default is unchanged.
+DB_PATH = Path(os.environ.get("PRISM_ENROLLED_DB") or (Path(__file__).parent / "enrolled_students.json"))
 
 
 def load_database():

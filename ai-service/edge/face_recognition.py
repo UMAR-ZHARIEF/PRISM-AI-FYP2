@@ -126,7 +126,9 @@ def start_stream_server(port=5174):
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-DB_PATH = Path(__file__).parent / "enrolled_students.json"
+# PRISM_ENROLLED_DB lets the Express server point this at a separate file
+# (AI_TEST_MODE uses enrolled_students.test.json); default is unchanged.
+DB_PATH = Path(os.environ.get("PRISM_ENROLLED_DB") or (Path(__file__).parent / "enrolled_students.json"))
 UNKNOWN_LABEL = "Unknown"
 COLORS = {
     "attentive": (0, 255, 0),        # Green — engagement_state 'attentive'
