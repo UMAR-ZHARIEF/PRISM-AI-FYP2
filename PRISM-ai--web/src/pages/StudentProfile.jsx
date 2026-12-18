@@ -85,7 +85,7 @@ export default function StudentProfile() {
   const { student, loading: studentLoading, error: studentError } = useStudent(studentId);
   const { records: attendanceRecords, loading: attendanceLoading, refresh: refreshAttendance } = useAttendance({ studentId });
   const { notes, addNote, refresh: refreshNotes, loading: notesLoading } = useTeacherNotes(studentId);
-  const { enrolledNames } = useEnrolledFaces();
+  const { isEnrolled } = useEnrolledFaces();
   const { user, profile } = useAuth();
   const toast = useToast();
   const isAdmin = profile?.role === 'admin';
@@ -448,6 +448,11 @@ export default function StudentProfile() {
       status: editStatus,
       arrival_time: arrivalForDb,
       notes: trimmedNotes.length > 0 ? trimmedNotes : null,
+      // RLS (0017) only accepts a browser write whose marked_by is the
+      // signed-in staff user; the editor becomes the marker, as on the
+      // Dashboard edit. Without this, editing a row the AI or another
+      // teacher marked is refused.
+      marked_by: user ? user.id : null,
     };
 
     const { error: updateErr } = await supabase
@@ -587,7 +592,7 @@ export default function StudentProfile() {
   const todayTimeIn = todayRecord ? todayRecord.arrival_time : null;
 
   // Real status from the AI service's enrolled-faces list (GET /api/ai/enrolled).
-  const faceRegistered = enrolledNames.has(fullName.toLowerCase().trim());
+  const faceRegistered = isEnrolled(student);
 
   // Linked parents with a readable profile row. Empty array = genuinely no
   // parent linked (rows whose embed came back null are RLS-filtered out).

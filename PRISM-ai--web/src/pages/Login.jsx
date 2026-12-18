@@ -44,7 +44,7 @@ export default function Login() {
   const [errorMessage, setErrorMessage] = useState('');
   const navigate = useNavigate();
   const location = useLocation();
-  const { session, profile, signIn, signOut, loading } = useAuth();
+  const { session, profile, signIn, signOut, loading, profileLoading } = useAuth();
 
   // Saved by ProtectedRoute when a signed-in user hit a route their role
   // can't view — lets us send them back there after a fresh sign-in.
@@ -56,8 +56,14 @@ export default function Login() {
 
   // Session restored but the profile never arrived once loading finished:
   // the account has no usable profile, so the login form would just sit
-  // there doing nothing. Show the stranded-account card instead.
-  const stranded = Boolean(session && !loading && !profile);
+  // there doing nothing. Show the stranded-account card instead. Wait for
+  // an in-flight profile fetch first, or every normal sign-in flashes it.
+  const stranded = Boolean(session && !loading && !profileLoading && !profile);
+
+  // Keep "Signing in…" from a successful sign-in until the redirect, so the
+  // form does not flash back to its idle state. An account with no routable
+  // role stays on this page, so it gets the button back.
+  const busy = submitting && !unassignedRole;
 
   useEffect(() => {
     if (!session || !profile) return;
@@ -91,9 +97,9 @@ export default function Login() {
     }
     // Sign-in succeeded; record acceptance of current Terms + Privacy.
     // Failures here are non-fatal — the LegalGate component will re-catch
-    // unacceptable state on the next navigation.
+    // unacceptable state on the next navigation. submitting stays true:
+    // the redirect effect above takes the user away from this page.
     recordTermsAndPrivacyAcceptance().catch(() => {});
-    setSubmitting(false);
   };
 
   return (
@@ -141,7 +147,7 @@ export default function Login() {
               <button
                 type="button"
                 className="btn btn-primary login-btn"
-                onClick={() => signOut?.()}
+                onClick={() => { setSubmitting(false); signOut?.(); }}
               >
                 Sign Out
               </button>
@@ -211,9 +217,9 @@ export default function Login() {
             <button
               type="submit"
               className="btn btn-primary login-btn"
-              disabled={submitting}
+              disabled={busy}
             >
-              {submitting ? 'Signing in…' : 'Sign In'}
+              {busy ? 'Signing in…' : 'Sign In'}
             </button>
 
             <p className="login-footer-text">

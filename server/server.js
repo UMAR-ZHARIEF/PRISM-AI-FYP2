@@ -9,7 +9,7 @@
  * detection is also persisted (fire-and-forget) to Supabase's
  * `attendance_records` table when SUPABASE_URL + SUPABASE_SECRET_KEY are set.
  *
- * Runs on: http://localhost:3001
+ * Test branch runs on: http://localhost:3002
  */
 
 // Load .env if present (optional — env vars from the shell still work too)
@@ -27,7 +27,23 @@ const { probeMjpegStream } = require('./streamReadiness');
 const feelingConsent = require('./feelingConsent');
 
 const app = express();
-const PORT = 3001;
+const PORT = Number(process.env.PORT) || 3001;
+
+// Camera source passed as --camera to both the recognition script and the
+// enrollment script. One value for both so enrolment and recognition always
+// open the same camera. May be a device index ('0') or an RTSP URL that
+// carries credentials — never log it raw; use maskCameraSource().
+const CAMERA_SOURCE = process.env.CAMERA_INDEX || '0';
+
+// Hide RTSP credentials: mask everything between '://' and the LAST '@'
+// (passwords may themselves contain '@').
+function maskCameraSource(source) {
+  const s = String(source);
+  const schemeEnd = s.indexOf('://');
+  const at = s.lastIndexOf('@');
+  if (schemeEnd === -1 || at <= schemeEnd) return s;
+  return `${s.slice(0, schemeEnd + 3)}***${s.slice(at)}`;
+}
 
 // Middleware
 app.use(cors());
@@ -140,6 +156,28 @@ function localDateStr(d) {
   return `${y}-${m}-${day}`;
 }
 
+// A real calendar date in YYYY-MM-DD form, or null. The regex alone lets
+// 2026-02-31 through; the round-trip through Date rejects it.
+function isValidDateStr(str) {
+  if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+  const d = new Date(`${str}T00:00:00`);
+  return !Number.isNaN(d.getTime()) && localDateStr(d) === str;
+}
+
+// Fetch every row of a PostgREST select, past the default 1000-row cap,
+// by paging with .range(). buildQuery must return a fresh query each call
+// and order by a unique column so pages neither overlap nor skip rows.
+const SELECT_PAGE_SIZE = 1000;
+async function selectAllRows(buildQuery) {
+  const rows = [];
+  for (let from = 0; ; from += SELECT_PAGE_SIZE) {
+    const { data, error } = await buildQuery().range(from, from + SELECT_PAGE_SIZE - 1);
+    if (error) return { data: null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < SELECT_PAGE_SIZE) return { data: rows, error: null };
+  }
+}
+
 // ── In-Memory Data Store ─────────────────────────────────────────────────────
 // This stores all live data from the AI. In production, use a database.
 
@@ -153,6 +191,15 @@ let liveData = {
 
 // Track which students have been marked present today (prevent duplicates)
 const presentToday = new Set();
+
+// Identity key for one detection. UUID-linked enrollments (#18) are keyed on
+// the Supabase student id so two children who share a name are tracked
+// separately; legacy name-only entries fall back to the normalised name.
+function detectionKey(det) {
+  const uuid = String(det.student_uuid || '').trim();
+  if (uuid) return `uuid:${uuid}`;
+  return `name:${String(det.student_name || '').trim().toLowerCase()}`;
+}
 
 // The local calendar day the in-memory store currently reflects. Without a
 // rollover, a server left running past midnight still has yesterday's names
@@ -278,20 +325,57 @@ async function scheduleCrashAutoRestart(exitCode) {
   }
 }
 
+// AI_TEST_MODE=true lifts the manual-entry AI block (see the /api/ai gate
+// below). Declared up here because the AI paths/port depend on it: a test run
+// must never share the production enrollment file, pid file or stream port.
+const AI_TEST_MODE = process.env.AI_TEST_MODE === 'true';
+
+const AI_EDGE_DIR = path.join(__dirname, '..', 'ai-service', 'edge');
+const PROD_ENROLLED_DB = path.join(AI_EDGE_DIR, 'enrolled_students.json');
+
 function aiPaths() {
-  const aiDir = path.join(__dirname, '..', 'ai-service', 'edge');
+  const aiDir = AI_EDGE_DIR;
   const pythonExe = os.platform() === 'win32'
     ? path.join(aiDir, 'venv', 'Scripts', 'python.exe')
     : path.join(aiDir, 'venv', 'bin', 'python');
   const script = path.join(aiDir, 'face_recognition.py');
-  const pidPath = path.join(aiDir, 'ai.pid');
+  const pidPath = path.join(aiDir, AI_TEST_MODE ? 'ai.test.pid' : 'ai.pid');
   return { aiDir, pythonExe, script, pidPath };
 }
 
-// Port the Python child's MJPEG live-stream server listens on (face_recognition.py
-// --stream-port default). If something still holds this port after a server
+// The single source of truth for the face-enrollment file. Production uses
+// ai-service/edge/enrolled_students.json; AI_TEST_MODE uses a separate file
+// (enrolled_students.test.json, or PRISM_ENROLLED_DB, relative to
+// ai-service/edge). The same path is handed to every Python child via the
+// PRISM_ENROLLED_DB env var so Express and Python always agree.
+const ENROLLED_DB_PATH = (() => {
+  if (!AI_TEST_MODE) return PROD_ENROLLED_DB;
+  const override = String(process.env.PRISM_ENROLLED_DB || '').trim();
+  const p = path.resolve(AI_EDGE_DIR, override || 'enrolled_students.test.json');
+  if (p === path.resolve(PROD_ENROLLED_DB)) {
+    throw new Error('PRISM_ENROLLED_DB must not point at the production enrolled_students.json while AI_TEST_MODE=true.');
+  }
+  return p;
+})();
+function enrolledDbPath() {
+  return ENROLLED_DB_PATH;
+}
+
+// Port the Python child's MJPEG live-stream server listens on (passed as
+// face_recognition.py --stream-port). Production keeps 5174; AI_TEST_MODE
+// defaults to 5175 so a test run never collides with the production AI.
+// AI_PORT overrides either. If something still holds this port after a server
 // restart, an orphaned Python process survived its parent Express process.
-const AI_PORT = 5174;
+const AI_PORT = (() => {
+  const fallback = AI_TEST_MODE ? 5175 : 5174;
+  const raw = String(process.env.AI_PORT || '').trim();
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new Error(`AI_PORT must be an integer port (1-65535), got "${raw}".`);
+  }
+  return n;
+})();
 
 // Read/clear the ai.pid file written by /api/ai/start. Both swallow errors:
 // a missing or unreadable pid file just means "no PID recorded".
@@ -334,6 +418,11 @@ function findPortPid(port, cb) {
     : `lsof -ti tcp:${port} -sTCP:LISTEN`;
   exec(cmd, { windowsHide: true }, (err, stdout) => {
     if (err && !stdout) return cb(null); // findstr exits 1 on no match
+    if (os.platform() !== 'win32') {
+      // lsof -t prints bare PIDs, one per line (already LISTEN-filtered).
+      const pid = parseInt(String(stdout).trim().split(/\s+/)[0], 10);
+      return cb(Number.isInteger(pid) && pid > 0 ? pid : null);
+    }
     for (const line of String(stdout).split(/\r?\n/)) {
       const cols = line.trim().split(/\s+/);
       if (cols.length < 2) continue;
@@ -350,7 +439,7 @@ function findPortPid(port, cb) {
 // while Python is running, ai.pid survives with a live PID and the orphaned
 // Python keeps holding the camera + stream port. On boot: a stale PID (its
 // process is gone) is just cleared; a PID that is alive AND the stream port
-// is occupied is treated as our leftover and terminated, so a fresh
+// is held by THAT SAME PID is treated as our leftover and terminated, so a fresh
 // /api/ai/start gets a clean camera. The old child cannot be re-adopted (we
 // have no ChildProcess handle for it), so ai.pid is cleared either way — this
 // server instance is not its supervisor.
@@ -366,7 +455,12 @@ function reconcileAiPid() {
 
   console.log(`[AI] Startup: ai.pid holds live PID ${pid} — checking port ${AI_PORT}...`);
   findPortPid(AI_PORT, (portPid) => {
-    if (portPid) {
+    if (portPid && portPid !== pid) {
+      // Windows reuses PIDs: the recorded one may now be an unrelated
+      // program. Kill nothing; an admin can use the force-kill button
+      // (DELETE /api/ai/process), which targets the port holder directly.
+      console.log(`[AI] Startup: port ${AI_PORT} is held by PID ${portPid}, not the recorded PID ${pid} — killing nothing; use the force stop in Admin Panel → AI if it is a stuck AI`);
+    } else if (portPid) {
       console.log(`[AI] Startup: port ${AI_PORT} is occupied (PID ${portPid}) — PID ${pid} looks like an orphaned AI child; killing it`);
       try {
         process.kill(pid, 'SIGTERM');
@@ -558,13 +652,16 @@ async function resolveEngagementStudent(det) {
       .eq('id', detUuid)
       .maybeSingle();
     if (uuidErr) {
+      // Not cached: a transient error may succeed on the next tick.
       console.warn(`[engagement] UUID lookup error for ${detUuid}:`, uuidErr.message);
-    } else if (byUuid) {
-      student = byUuid;
+      return null;
     }
+    student = byUuid || null;
   }
 
-  if (!student) {
+  // Name fallback only for legacy name-only enrollments: an unresolved UUID
+  // must never be re-matched by name (it could pick a namesake).
+  if (!student && !detUuid) {
     const { data: matches, error: lookupErr } = await supabase
       .from('students')
       .select('id, full_name, class_section_id, class_section:class_sections(name)')
@@ -595,6 +692,15 @@ async function resolveEngagementStudent(det) {
   return student;
 }
 
+// Share of a session that counts toward "at risk": time disengaged plus
+// time off camera (no_face). This is the same total aggregate_engagement
+// (0008) compares with engagement_at_risk_threshold to set at_risk, so the
+// class gate, the alert and the rolling risk score all use one definition.
+// Inputs and result are 0-1 fractions.
+function concernShare(row) {
+  return (Number(row && row.disengaged_pct) || 0) + (Number(row && row.no_face_pct) || 0);
+}
+
 // Aggregate one student's day summary, then apply the class gate and the
 // at-risk alert. Runs inside the fire-and-forget chain only: every failure
 // logs and never touches the attendance response.
@@ -623,7 +729,7 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
     //    and the homeroom-teacher lookup).
     const { data: summary, error: sumErr } = await supabase
       .from('engagement_summaries')
-      .select('at_risk, disengaged_pct, student:students(full_name, class_section_id)')
+      .select('at_risk, disengaged_pct, no_face_pct, student:students(full_name, class_section_id)')
       .eq('student_id', studentId)
       .eq('date', dateStr)
       .maybeSingle();
@@ -633,22 +739,23 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
     }
     if (!summary || !summary.at_risk) return;
 
-    // 4) Class-average gate: when most of the class is disengaged the
-    //    reading is ambient (collective note-writing), not an individual
-    //    problem. Un-flag the student so the summary endpoint stays
+    // 4) Class-average gate: when most of the class is disengaged or off
+    //    camera the reading is ambient (collective note-writing, a camera
+    //    pointed away), not an individual problem. Uses the same
+    //    disengaged + off-camera total as the at_risk flag. Un-flag the student so the summary endpoint stays
     //    consistent with the skip decision.
     const sectionId = summary.student?.class_section_id || null;
     if (sectionId) {
       const { data: classRows, error: clsErr } = await supabase
         .from('engagement_summaries')
-        .select('disengaged_pct, students!inner(class_section_id)')
+        .select('disengaged_pct, no_face_pct, students!inner(class_section_id)')
         .eq('date', dateStr)
         .eq('students.class_section_id', sectionId);
       if (clsErr) {
         console.warn('[engagement] class-average lookup failed:', clsErr.message);
       } else if (Array.isArray(classRows) && classRows.length > 0) {
         const classAvg = classRows.reduce(
-          (sum, r) => sum + (Number(r.disengaged_pct) || 0),
+          (sum, r) => sum + concernShare(r),
           0
         ) / classRows.length;
         // engagement_summaries stores the *_pct columns as 0-1 fractions,
@@ -683,14 +790,16 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
     if (!teacherId) return;
 
     const studentName = summary.student?.full_name || 'A student';
-    // disengaged_pct is a 0-1 fraction in the DB; scale to percent for text.
-    const pct = Math.round((Number(summary.disengaged_pct) || 0) * 100);
+    // Both parts of the at_risk total, so the teacher sees why the student
+    // was flagged. 0-1 fractions in the DB; scaled to percent for text.
+    const disengagedPct = Math.round((Number(summary.disengaged_pct) || 0) * 100);
+    const offCameraPct = Math.round((Number(summary.no_face_pct) || 0) * 100);
     const { error: nErr } = await supabase.from('notifications').insert({
       recipient_id: teacherId,
       scope: 'user',
       type: 'engagement',
       title: `${studentName} engagement concern`,
-      body: `${studentName} has been disengaged in ${pct}% of today's session.`,
+      body: `${studentName}: disengaged ${disengagedPct}%, off camera ${offCameraPct}% of today's session.`,
     });
     if (nErr) console.warn('[engagement] at-risk notification failed:', nErr.message);
   } catch (e) {
@@ -721,7 +830,10 @@ const RISK_BAND_WATCH = 35;
 // engagement_summaries rows inside the window (days WITH data only).
 // Kept separate from the queries so the trends endpoint can reuse it
 // for its compute-on-demand path. *_pct inputs are 0-1 fractions, the
-// engagement_summaries storage scale.
+// engagement_summaries storage scale. Every figure here is the
+// concernShare (disengaged + off camera), the same total the daily at_risk
+// flag uses; the stored rolling_disengaged / recent_disengaged columns keep
+// their original names but hold that total.
 function computeRiskStats(windowRows) {
   const n = windowRows.length;
   if (n < RISK_MIN_DAYS) {
@@ -736,17 +848,17 @@ function computeRiskStats(windowRows) {
   }
 
   const mean = (arr) => arr.reduce((sum, v) => sum + v, 0) / arr.length;
-  const rolling = mean(windowRows.map((r) => Number(r.disengaged_pct) || 0));
-  const recent = mean(windowRows.slice(-3).map((r) => Number(r.disengaged_pct) || 0));
+  const rolling = mean(windowRows.map(concernShare));
+  const recent = mean(windowRows.slice(-3).map(concernShare));
 
-  // Ordinary least squares slope of disengaged_pct against the day
+  // Ordinary least squares slope of the concern share against the day
   // index (0, 1, 2, ...) over the available days: fraction per day.
   const yMean = rolling;
   const xMean = (n - 1) / 2;
   let num = 0;
   let den = 0;
   for (let i = 0; i < n; i++) {
-    const y = Number(windowRows[i].disengaged_pct) || 0;
+    const y = concernShare(windowRows[i]);
     num += (i - xMean) * (y - yMean);
     den += (i - xMean) * (i - xMean);
   }
@@ -761,7 +873,7 @@ function computeRiskStats(windowRows) {
   // Fractions -> human text: whole-number percents, slope in
   // percentage points per day with 1 decimal.
   const slopeText = (Math.round(slope * 1000) / 10).toFixed(1);
-  const triggerReason = `Two-week average ${Math.round(rolling * 100)}%, recent three days ${Math.round(recent * 100)}%, trend ${trendWord} (slope ${slopeText} points/day)`;
+  const triggerReason = `Disengaged or off camera: two-week average ${Math.round(rolling * 100)}%, recent three days ${Math.round(recent * 100)}%, trend ${trendWord} (slope ${slopeText} points/day)`;
 
   return {
     rolling,
@@ -782,7 +894,7 @@ async function computeRiskForStudent(studentId, dateStr) {
 
   const { data: windowRows, error } = await supabase
     .from('engagement_summaries')
-    .select('date, disengaged_pct')
+    .select('date, disengaged_pct, no_face_pct')
     .eq('student_id', studentId)
     .gte('date', localDateStr(start))
     .lte('date', dateStr)
@@ -866,7 +978,10 @@ async function persistEngagementBatch(detections, classroomId, dateStr) {
   const sampled = new Map(); // student_id -> resolved students row
   try {
     for (const det of detections) {
-      if (!det || !det.emotion) continue;
+      // A looking-away sample has engagement_state but no emotion (the
+      // edge AI sends emotion null rather than a guessed one); keep it so
+      // its disengaged time still counts. Needs migration 0016.
+      if (!det || (!det.emotion && !det.engagement_state)) continue;
       const student = await resolveEngagementStudent(det);
       if (!student || sampled.has(student.id)) continue;
 
@@ -890,7 +1005,7 @@ async function persistEngagementBatch(detections, classroomId, dateStr) {
         .insert({
           student_id: student.id,
           date: dateStr,
-          emotion: det.emotion,
+          emotion: det.emotion || null,
           engagement_state: det.engagement_state || 'attentive',
           confidence: det.emotion_confidence || null,
           classroom_id: classroomId || null,
@@ -918,6 +1033,11 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // ── API ROUTES ───────────────────────────────────────────────────────────────
 
+if (AI_TEST_MODE) {
+  console.log('[AI] AI_TEST_MODE=true: camera detections ENABLED (test project only)');
+  console.log(`[AI] AI_TEST_MODE: enrollment file ${path.basename(enrolledDbPath())}, pid file ${path.basename(aiPaths().pidPath)}, stream port ${AI_PORT}`);
+}
+
 // Health check
 app.get('/api/health', (req, res) => {
   // Piggyback the midnight rollover on the dashboard's 5-second health poll
@@ -935,8 +1055,45 @@ app.get('/api/health', (req, res) => {
 
 // GET: Fetch all live data (for React dashboard polling). Staff-only:
 // parents must not see the school-wide live feed.
-app.get('/api/attendance', requireStaff, (req, res) => {
-  res.json(liveData);
+//
+// The in-memory rows only record what the camera saw, so a teacher's manual
+// mark made afterwards (e.g. 'absent' for a child who walked past the camera
+// and went home) would never reach the live feed. The attendance_records row
+// is the source of truth (the AI insert never overwrites an existing row;
+// the teacher's upsert always does), so each row's status is overlaid with
+// today's database status before it is served. If the lookup fails the raw
+// camera rows are still returned, flagged statusFromDb: false.
+app.get('/api/attendance', requireStaff, async (req, res) => {
+  resetIfNewDay();
+  const rows = liveData.attendanceToday.map((r) => ({ ...r }));
+  // Only well-formed UUIDs: one malformed payload id would fail the whole
+  // .in() query and drop the overlay for every row.
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const idOf = (r) => [r.dbStudentId, r.studentUuid].find((v) => UUID_RE.test(String(v || '')));
+  const ids = [...new Set(rows.map(idOf).filter(Boolean))];
+  if (supabase && ids.length > 0) {
+    try {
+      const { data: records, error } = await supabase
+        .from('attendance_records')
+        .select('student_id, status, marked_by')
+        .eq('date', currentDay)
+        .in('student_id', ids);
+      if (error) throw error;
+      const byStudent = new Map((records || []).map((rec) => [rec.student_id, rec]));
+      for (const row of rows) {
+        const rec = byStudent.get(idOf(row));
+        if (!rec) continue;
+        row.cameraStatus = row.status;
+        row.status = rec.status;
+        row.manualMark = rec.marked_by != null; // set by a teacher, not the AI
+        row.statusFromDb = true;
+      }
+    } catch (e) {
+      console.warn('[live feed] attendance_records overlay failed:', e?.message || e);
+      rows.forEach((r) => { r.statusFromDb = false; });
+    }
+  }
+  res.json({ ...liveData, attendanceToday: rows });
 });
 
 // POST: Receive attendance data from Python AI — guarded by the shared
@@ -968,7 +1125,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
   const freshDetections = [];
 
   for (const det of detections) {
-    const studentKey = det.student_name;
+    const studentKey = detectionKey(det);
 
     // Synthetic engagement-only rows (engagement_only: true, emitted by
     // the Python edge's 60-second absence rule) are NOT real camera
@@ -1009,6 +1166,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
       timeOut: '-',
       similarity: det.similarity_score,
       studentUuid: det.student_uuid || null, // set by UUID-based enrollments (#18)
+      detKey: studentKey, // identity used to patch this row after DB resolution
     });
 
     console.log(`[✓] ${det.student_name} → ${status.toUpperCase()} at ${timeIn} (similarity: ${det.similarity_score})`);
@@ -1055,7 +1213,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
         // 2) UUID-first resolution (#18): new enrollments carry the students.id
         //    straight through the camera payload, which is exact even when
         //    several students share a name. Only fall back to name matching
-        //    when the UUID is missing (old enrollments) or doesn't resolve.
+        //    when the UUID is missing (old, name-only enrollments).
         const detUuid = String(det.student_uuid || '').trim();
         if (detUuid) {
           const { data: byUuid, error: uuidErr } = await supabase
@@ -1063,14 +1221,20 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
             .select('id, year_num, class_section:class_sections(name, year_num)')
             .eq('id', detUuid)
             .maybeSingle();
+          // A UUID-linked enrollment is authoritative: if it does not resolve
+          // (lookup error, or the id is not in THIS database) skip the
+          // detection instead of falling back to the name match, which could
+          // mark a namesake present.
           if (uuidErr) {
-            console.warn(`[Supabase] UUID lookup error for ${detUuid}:`, uuidErr.message);
-          } else if (byUuid) {
-            student = byUuid;
-            console.log(`[Supabase] "${bareName}" resolved by student_uuid → ${student.id}`);
-          } else {
-            console.warn(`[Supabase] student_uuid ${detUuid} not found — falling back to name lookup for "${bareName}"`);
+            console.warn(`[Supabase] UUID lookup error for ${detUuid} ("${bareName}") — skipping detection:`, uuidErr.message);
+            continue;
           }
+          if (!byUuid) {
+            console.warn(`[Supabase] student_uuid ${detUuid} not found for "${bareName}" — skipping detection (no name fallback for UUID-linked enrollments)`);
+            continue;
+          }
+          student = byUuid;
+          console.log(`[Supabase] "${bareName}" resolved by student_uuid → ${student.id}`);
         }
 
         // 3) Name-based fallback: look up the student by full_name
@@ -1120,9 +1284,12 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
 
         // 4) Patch the in-memory row the Camera renders with the real
         //     year + class name (it was pushed with nulls above). Match on
-        //     the raw detection name — that is what the row was created with.
-        const memRow = liveData.attendanceToday.find((r) => r.name === det.student_name);
+        //     the detection identity (UUID when present, else name) so a
+        //     namesake's row is never patched with the wrong class.
+        const memKey = detectionKey(det);
+        const memRow = liveData.attendanceToday.find((r) => r.detKey === memKey);
         if (memRow) {
+          memRow.dbStudentId = student.id; // lets GET overlay the DB status
           memRow.year = student.year_num ?? null;
           memRow.class = student.class_section?.name || null;
         }
@@ -1140,8 +1307,15 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
         const isoDate = localDateStr(now);                         // YYYY-MM-DD (local)
         const arrivalTime = now.toTimeString().slice(0, 8);        // HH:MM:SS
 
-        // 7) Upsert into attendance_records (unique on student_id,date)
-        const { error: upsertErr } = await supabase
+        // 7) Insert into attendance_records (unique on student_id,date),
+        //    first record of the day wins: ON CONFLICT DO NOTHING. A row
+        //    that already exists is either a teacher's manual mark (e.g.
+        //    'absent' for an MC) or an earlier AI check-in, and a later
+        //    sighting must overwrite neither, including after a server
+        //    restart has emptied presentToday. Teachers can still change
+        //    the record by hand. .select() returns only the inserted row,
+        //    so an empty result means "already recorded".
+        const { data: inserted, error: upsertErr } = await supabase
           .from('attendance_records')
           .upsert({
             student_id: student.id,
@@ -1151,11 +1325,19 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
             marked_by: null, // AI-driven, no human authenticator
             marked_at: now.toISOString(),
             notes: `AI detection from ${realClassLabel}`,
-          }, { onConflict: 'student_id,date' });
+          }, { onConflict: 'student_id,date', ignoreDuplicates: true })
+          .select('id');
 
         if (upsertErr) {
-          console.error(`[Supabase] Upsert failed for ${bareName}:`, upsertErr.message);
+          console.error(`[Supabase] Insert failed for ${bareName}:`, upsertErr.message);
           continue; // skip fanout if the underlying record didn't land
+        }
+        if (!inserted || inserted.length === 0) {
+          // Keep the existing record and do not notify: telling a parent
+          // their child was "marked late" when the record still says what
+          // the teacher entered would be wrong.
+          console.log(`[Supabase] ${bareName} already has a record for ${isoDate}; kept it`);
+          continue;
         }
         console.log(`[Supabase] ✓ ${bareName} marked ${status} at ${arrivalTime}`);
 
@@ -1257,7 +1439,7 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
   // built from continuous emotion samples, so the attendance dedup
   // (presentToday) must not throttle this path. Skipped silently when the
   // payload carries no emotions (legacy Python) or Supabase is off.
-  if (detections.some((d) => d && d.emotion)) {
+  if (detections.some((d) => d && (d.emotion || d.engagement_state))) {
     persistEngagementBatch(detections, classroom_id, localDateStr(new Date()))
       .catch((e) => console.error('[engagement] batch rejected:', e));
   }
@@ -1275,15 +1457,9 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
   // ?date=YYYY-MM-DD (optional, defaults to today, LOCAL calendar day).
   // A malformed date is a client bug: reject it instead of silently
   // returning today's rows.
-  const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
-    ? req.query.date
-    : null;
-  const dateIsReal = !dateStr || (
-    !Number.isNaN(new Date(`${dateStr}T00:00:00Z`).getTime()) &&
-    new Date(`${dateStr}T00:00:00Z`).toISOString().slice(0, 10) === dateStr
-  );
-  if (req.query.date && !dateIsReal) {
-    return res.status(400).json({ error: 'date must be a real calendar date in the form YYYY-MM-DD' });
+  const dateStr = isValidDateStr(req.query.date) ? req.query.date : null;
+  if (req.query.date && !dateStr) {
+    return res.status(400).json({ error: 'date must be a real date in YYYY-MM-DD form' });
   }
   const day = dateStr || localDateStr(new Date());
 
@@ -1292,7 +1468,7 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
     // filtered in JS (avoids PostgREST alias-vs-filter ambiguity).
     const { data, error } = await supabase
       .from('engagement_summaries')
-      .select('student_id, attentive_pct, disengaged_pct, at_risk, dominant_emotion, student:students(full_name, class_section_id, class_section:class_sections(name))')
+      .select('student_id, attentive_pct, disengaged_pct, no_face_pct, at_risk, dominant_emotion, student:students(full_name, class_section_id, class_section:class_sections(name))')
       .eq('date', day);
     if (error) {
       console.error('[engagement] summary query failed:', error.message);
@@ -1323,6 +1499,7 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
       // fractions, but the UI renders these keys as 0-100 percentages.
       attentive_pct: Math.round((Number(row.attentive_pct) || 0) * 100),
       disengaged_pct: Math.round((Number(row.disengaged_pct) || 0) * 100),
+      no_face_pct: Math.round((Number(row.no_face_pct) || 0) * 100),
       at_risk: row.at_risk,
       dominant_emotion: row.dominant_emotion,
     }));
@@ -1333,73 +1510,41 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
   }
 });
 
+// Students whose lazy risk compute failed, keyed `${studentId}|${date}`
+// -> expiry ms. GET /api/engagement/risk skips them until the entry
+// expires so one broken student is not retried on every page load.
+const RISK_BACKFILL_FAIL_TTL_MS = 10 * 60 * 1000;
+const riskBackfillFailures = new Map();
+
+function riskBackfillRecentlyFailed(key, now) {
+  const until = riskBackfillFailures.get(key);
+  if (until === undefined) return false;
+  if (until > now) return true;
+  riskBackfillFailures.delete(key);
+  return false;
+}
+
 // GET /api/engagement/risk?date=YYYY-MM-DD: one day's rolling two-week
 // risk scores per student (computed by updateRiskScore in the tick
 // chain). Staff-only. Same service-key + teacher_class_ids + JS filter
 // scoping as /api/engagement/summary: the server queries with the
-// service key, so RLS cannot scope the rows. If no risk rows exist for
-// the date yet, they are built lazily for every student that has an
-// engagement summary that day: sequential, one student at a time, each
-// failure logged and skipped so one bad student cannot block a class.
+// service key, so RLS cannot scope the rows. Any student the requester
+// may see with an engagement summary that day but no risk row yet is
+// scored lazily: sequential, one student at a time, each failure logged,
+// skipped and not retried for RISK_BACKFILL_FAIL_TTL_MS.
 app.get('/api/engagement/risk', requireStaff, async (req, res) => {
   if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
 
-  const dateStr = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
-    ? req.query.date
-    : null;
-  const dateIsReal = !dateStr || (
-    !Number.isNaN(new Date(`${dateStr}T00:00:00Z`).getTime()) &&
-    new Date(`${dateStr}T00:00:00Z`).toISOString().slice(0, 10) === dateStr
-  );
-  if (req.query.date && !dateIsReal) {
-    return res.status(400).json({ error: 'date must be a real calendar date in the form YYYY-MM-DD' });
+  const dateStr = isValidDateStr(req.query.date) ? req.query.date : null;
+  if (req.query.date && !dateStr) {
+    return res.status(400).json({ error: 'date must be a real date in YYYY-MM-DD form' });
   }
   const day = dateStr || localDateStr(new Date());
 
   try {
-    const { data: existing, error: exErr } = await supabase
-      .from('engagement_risk_scores')
-      .select('id')
-      .eq('date', day)
-      .limit(1);
-    if (exErr) {
-      console.error('[risk] probe query failed:', exErr.message);
-      return res.status(500).json({ error: 'Failed to load risk scores' });
-    }
-
-    if (!existing || existing.length === 0) {
-      // First read of the day: score every student with an engagement
-      // summary for the date. Bounded by that day's roster, sequential
-      // by design (one query per student), failures skipped.
-      const { data: summaries, error: sumErr } = await supabase
-        .from('engagement_summaries')
-        .select('student_id')
-        .eq('date', day);
-      if (sumErr) {
-        console.error('[risk] summary lookup failed:', sumErr.message);
-        return res.status(500).json({ error: 'Failed to load engagement summaries' });
-      }
-      const studentIds = [...new Set((summaries || []).map((s) => s.student_id))];
-      for (const sid of studentIds) {
-        try {
-          await computeRiskForStudent(sid, day);
-        } catch (e) {
-          console.error(`[risk] lazy compute failed for ${sid}:`, e.message);
-        }
-      }
-    }
-
-    const { data: rows, error } = await supabase
-      .from('engagement_risk_scores')
-      .select('student_id, risk_score, risk_band, rolling_disengaged, recent_disengaged, trend_slope, student:students(full_name, class_section_id, class_section:class_sections(name))')
-      .eq('date', day);
-    if (error) {
-      console.error('[risk] query failed:', error.message);
-      return res.status(500).json({ error: 'Failed to load risk scores' });
-    }
-
-    let list = rows || [];
-
+    // Resolve the teacher's sections first so the backfill below only
+    // scores students this requester can see. null = admin, unscoped.
+    let allowedClassIds = null;
     if (req.actor.role === 'teacher') {
       // Service-key query: resolve the sections this teacher may see,
       // then scope manually (RLS is bypassed by the service key).
@@ -1411,8 +1556,61 @@ app.get('/api/engagement/risk', requireStaff, async (req, res) => {
       }
       const ids = (Array.isArray(classIds) ? classIds : []).filter(Boolean);
       if (ids.length === 0) return res.json([]); // teacher with no sections
-      list = list.filter((r) => ids.includes(r.student?.class_section_id));
+      allowedClassIds = new Set(ids);
     }
+    const inScope = (classSectionId) =>
+      allowedClassIds === null || allowedClassIds.has(classSectionId);
+
+    // Score every in-scope student who has an engagement summary for the
+    // date but no risk row yet. updateRiskScore writes rows one student
+    // at a time during the day, so "any row exists" is not "every row
+    // exists". Sequential by design (one query per student). Paged with
+    // selectAllRows so schools past 1000 rows are not silently cut off.
+    const { data: summaries, error: sumErr } = await selectAllRows(() => supabase
+      .from('engagement_summaries')
+      .select('student_id, student:students(class_section_id)')
+      .eq('date', day)
+      .order('id'));
+    if (sumErr) {
+      console.error('[risk] summary lookup failed:', sumErr.message);
+      return res.status(500).json({ error: 'Failed to load engagement summaries' });
+    }
+    const { data: scored, error: exErr } = await selectAllRows(() => supabase
+      .from('engagement_risk_scores')
+      .select('student_id')
+      .eq('date', day)
+      .order('id'));
+    if (exErr) {
+      console.error('[risk] existing scores query failed:', exErr.message);
+      return res.status(500).json({ error: 'Failed to load risk scores' });
+    }
+    const scoredIds = new Set((scored || []).map((r) => r.student_id));
+    const now = Date.now();
+    const missingIds = [...new Set((summaries || [])
+      .filter((s) => inScope(s.student?.class_section_id))
+      .map((s) => s.student_id))]
+      .filter((sid) => !scoredIds.has(sid)
+        && !riskBackfillRecentlyFailed(`${sid}|${day}`, now));
+    for (const sid of missingIds) {
+      try {
+        await computeRiskForStudent(sid, day);
+      } catch (e) {
+        riskBackfillFailures.set(`${sid}|${day}`, Date.now() + RISK_BACKFILL_FAIL_TTL_MS);
+        console.error(`[risk] lazy compute failed for ${sid}:`, e.message);
+      }
+    }
+
+    const { data: rows, error } = await selectAllRows(() => supabase
+      .from('engagement_risk_scores')
+      .select('student_id, risk_score, risk_band, rolling_disengaged, recent_disengaged, trend_slope, student:students(full_name, class_section_id, class_section:class_sections(name))')
+      .eq('date', day)
+      .order('id'));
+    if (error) {
+      console.error('[risk] query failed:', error.message);
+      return res.status(500).json({ error: 'Failed to load risk scores' });
+    }
+
+    const list = (rows || []).filter((r) => inScope(r.student?.class_section_id));
 
     // days_of_data is not a stored column: count the student's
     // engagement summaries inside the same 14-day window (one grouped
@@ -1420,11 +1618,12 @@ app.get('/api/engagement/risk', requireStaff, async (req, res) => {
     // one field, so it logs instead of failing the endpoint.
     const winStart = new Date(`${day}T00:00:00`);
     winStart.setDate(winStart.getDate() - (RISK_WINDOW_DAYS - 1));
-    const { data: winRows, error: winErr } = await supabase
+    const { data: winRows, error: winErr } = await selectAllRows(() => supabase
       .from('engagement_summaries')
       .select('student_id')
       .gte('date', localDateStr(winStart))
-      .lte('date', day);
+      .lte('date', day)
+      .order('id'));
     const dayCounts = new Map();
     if (winErr) {
       console.error('[risk] window count failed:', winErr.message);
@@ -1560,6 +1759,93 @@ app.get('/api/engagement/trends', requireStaff, async (req, res) => {
 // the caller to be authenticated AND hold role==='admin'. Every successful
 // mutation appends an entry to audit_logs (fire-and-forget).
 
+// GET /api/admin/parents/search?q=... — minimal parent-account picker payload.
+// Email addresses are read from Auth Admin; profiles intentionally do not
+// contain them. Require an explicit two-character query to avoid exposing the
+// full parent directory to clients that do not need it.
+app.get('/api/admin/parents/search', requireAdmin, async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  if (query.length < 2) return res.json([]);
+  try {
+    const { data: parents, error: profileError } = await selectAllRows(() => supabase
+      .from('profiles')
+      .select('id, full_name, phone')
+      .eq('role', 'parent')
+      .order('id'));
+    if (profileError) return res.status(500).json({ error: 'Could not search parent accounts' });
+    const parentById = new Map((parents || []).map(parent => [parent.id, parent]));
+    const matches = [];
+    let page = 1;
+    const perPage = 1000;
+    while (true) {
+      const { data, error } = await supabase.auth.admin.listUsers({ page, perPage });
+      if (error) return res.status(500).json({ error: 'Could not search parent accounts' });
+      for (const user of data.users) {
+        const profile = parentById.get(user.id);
+        if (!profile) continue;
+        const email = user.email || '';
+        const name = profile.full_name || '';
+        if (`${name} ${email}`.toLowerCase().includes(query)) {
+          matches.push({ id: user.id, full_name: name, email, phone: profile.phone || '' });
+        }
+      }
+      if (matches.length >= 20 || data.users.length < perPage || page >= 50) break;
+      page += 1;
+    }
+    return res.json(matches.slice(0, 20));
+  } catch (e) {
+    console.error('[admin/parents/search] failed:', e);
+    return res.status(500).json({ error: 'Could not search parent accounts' });
+  }
+});
+
+// POST /api/admin/students/:studentId/parents — attach an existing parent to
+// a student, idempotently. Admin authorization and audit logging stay on the
+// backend; the unique pair prevents duplicate guardian links on retries.
+app.post('/api/admin/students/:studentId/parents', requireAdmin, async (req, res) => {
+  const studentId = req.params.studentId;
+  const { parent_id: parentId, relationship } = req.body || {};
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const allowedRelationships = ['mother', 'father', 'guardian', 'other'];
+  if (!UUID_RE.test(studentId) || !UUID_RE.test(parentId || '')) {
+    return res.status(400).json({ error: 'Valid student and parent IDs are required' });
+  }
+  if (!allowedRelationships.includes(relationship)) {
+    return res.status(400).json({ error: 'Select a valid parent relationship' });
+  }
+  try {
+    const [{ data: student, error: studentError }, { data: parent, error: parentError }] = await Promise.all([
+      supabase.from('students').select('id, full_name').eq('id', studentId).maybeSingle(),
+      supabase.from('profiles').select('id, role, full_name').eq('id', parentId).maybeSingle(),
+    ]);
+    if (studentError || parentError) return res.status(500).json({ error: 'Could not verify the student and parent accounts' });
+    if (!student) return res.status(404).json({ error: 'Student not found' });
+    if (!parent || parent.role !== 'parent') return res.status(400).json({ error: 'Selected account is not a parent' });
+
+    const { data: existing, error: existingError } = await supabase
+      .from('parent_students').select('parent_id, is_primary')
+      .eq('student_id', studentId);
+    if (existingError) return res.status(500).json({ error: 'Could not check existing parent links' });
+    const current = (existing || []).find(link => link.parent_id === parentId);
+    const { error: linkError } = await supabase.from('parent_students').upsert({
+      parent_id: parentId,
+      student_id: studentId,
+      relationship,
+      is_primary: current ? current.is_primary : (existing || []).length === 0,
+    }, { onConflict: 'parent_id,student_id' });
+    if (linkError) return res.status(500).json({ error: 'Parent account was not linked. Retry safely without recreating it.' });
+
+    logAudit(req.actor.id, 'student.parent_link', studentId, {
+      student_name: student.full_name, parent_id: parentId, relationship,
+      already_linked: Boolean(current),
+    });
+    return res.json({ success: true, parent_id: parentId, student_id: studentId, already_linked: Boolean(current) });
+  } catch (error) {
+    console.error('[admin/students parent link] failed:', error);
+    return res.status(500).json({ error: 'Could not link the parent account' });
+  }
+});
+
 // POST /api/admin/users — create a new user directly (defect S1).
 // Body: { email, full_name, role, phone?, password? }
 // The old inviteUserByEmail flow failed for every address because no SMTP is
@@ -1674,6 +1960,12 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
   if (role !== undefined) {
     if (!VALID_ROLES.includes(role)) {
       return res.status(400).json({ error: `role must be one of ${VALID_ROLES.join(', ')}` });
+    }
+    // An admin cannot change their own role. requireAdmin means the actor
+    // is an admin, so this also guarantees at least one admin always
+    // remains: demoting someone else still leaves the actor.
+    if (targetId === req.actor.id && role !== 'admin') {
+      return res.status(400).json({ error: "Can't change your own role" });
     }
     updates.role = role;
   }
@@ -1802,9 +2094,10 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
 app.get('/api/admin/users/list', requireAdmin, async (req, res) => {
   try {
     // 1. Fetch all profiles
-    const { data: profiles, error: pErr } = await supabase
+    const { data: profiles, error: pErr } = await selectAllRows(() => supabase
       .from('profiles')
-      .select('id, role, full_name, phone, avatar_url, created_at, updated_at');
+      .select('id, role, full_name, phone, avatar_url, created_at, updated_at')
+      .order('id'));
     if (pErr) return res.status(500).json({ error: pErr.message });
 
     // 2. Page through auth.users via admin API to build an id→email map
@@ -1883,7 +2176,7 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
   };
   if (running) {
     const pid = processSnapshot.pid;
-    const streamReady = await probeMjpegStream();
+    const streamReady = await probeMjpegStream({ port: AI_PORT });
     // The child may have exited while the bounded readiness probe was waiting.
     const stillRunning = !!(aiProcess && aiProcess.pid === pid && aiProcess.exitCode === null);
     return res.json({ running: stillRunning, streamReady: stillRunning && streamReady, orphan: false, pid: stillRunning ? pid : null, ...baseState });
@@ -1893,7 +2186,7 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
     if (portPid) {
       return res.json({
         running: true,
-        streamReady: await probeMjpegStream(),
+        streamReady: await probeMjpegStream({ port: AI_PORT }),
         orphan: true,
         pid: portPid,
         ...baseState,
@@ -1905,7 +2198,8 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
 });
 
 // GET /api/ai/enrolled — list face-enrollment status (read from enrolled_students.json)
-// Returns: { enrolled: [{ name, class, enrolled_at }, ...] }
+// Returns: { enrolled: [{ name, class, enrolled_at, student_uuid }, ...] }
+// student_uuid is null for legacy name-only entries.
 // Staff-only (admin/teacher): biometric enrollment status should
 // not be world-readable now that the frontend hooks send the JWT anyway.
 // Camera stream pass-key (hosting work, 2026-12-17): the live picture is published to the
@@ -1925,8 +2219,7 @@ app.get('/api/camera-ticket', requireStaff, (req, res) => {
 
 app.get('/api/ai/enrolled', requireStaff, (req, res) => {
   try {
-    const { aiDir } = aiPaths();
-    const dbPath = path.join(aiDir, 'enrolled_students.json');
+    const dbPath = enrolledDbPath();
     if (!fs.existsSync(dbPath)) {
       return res.json({ enrolled: [] });
     }
@@ -1936,6 +2229,7 @@ app.get('/api/ai/enrolled', requireStaff, (req, res) => {
       name: s.name,
       class: s.class,
       enrolled_at: s.enrolled_at,
+      student_uuid: s.student_uuid || null,
     }));
     res.json({ enrolled });
   } catch (e) {
@@ -1945,29 +2239,49 @@ app.get('/api/ai/enrolled', requireStaff, (req, res) => {
 });
 
 // DELETE /api/ai/enrolled/:name — remove one student's face embedding.
-// Admin-only: this deletes biometric data. enrolled_students.json is keyed
-// by name until enrollment moves to student UUIDs, so the (URL-encoded)
-// name is the identifier here. A running AI keeps its in-memory copy until
-// the next start — the response says so and the UI relays it.
-app.delete('/api/ai/enrolled/:name', requireAdmin, (req, res) => {
+// Admin-only: this deletes biometric data. Pass ?student_uuid=<id> to target
+// one specific student; the name in the path is then only used for legacy
+// entries that were enrolled before UUID linking and carry no student_uuid,
+// so a namesake's enrollment is never removed by mistake. The
+// read-modify-write runs inside withEnrollJsonLock so it cannot interleave
+// with a browser enrollment finishing at the same time, and it is refused
+// (409) while a CLI enrollment child is running, because that child writes
+// the file itself, outside the lock. A running AI keeps
+// its in-memory copy until the next start — the response says so and the UI
+// relays it.
+app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
+  const target = (req.params.name || '').trim().toLowerCase();
+  const uuid = String(req.query.student_uuid || '').trim();
+  if (!target && !uuid) return res.status(400).json({ error: 'Student name required' });
+  if (cliEnrollBusy()) {
+    return res.status(409).json({ error: 'A face enrollment is in progress; try again when it finishes' });
+  }
   try {
-    const target = (req.params.name || '').trim().toLowerCase();
-    if (!target) return res.status(400).json({ error: 'Student name required' });
-    const { aiDir } = aiPaths();
-    const dbPath = path.join(aiDir, 'enrolled_students.json');
-    if (!fs.existsSync(dbPath)) {
-      return res.status(404).json({ error: 'No faces enrolled yet' });
-    }
-    const json = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
-    const students = Array.isArray(json.students) ? json.students : [];
-    const idx = students.findIndex(st => (st.name || '').trim().toLowerCase() === target);
-    if (idx === -1) {
-      return res.status(404).json({ error: 'That student has no enrolled face' });
-    }
-    const [removed] = students.splice(idx, 1);
-    json.students = students;
-    fs.writeFileSync(dbPath, JSON.stringify(json, null, 2), 'utf-8');
-    logAudit(req.actor.id, 'face.unenroll', null, { name: removed.name });
+    const outcome = await withEnrollJsonLock(async () => {
+      const dbPath = enrolledDbPath();
+      if (!fs.existsSync(dbPath)) return { status: 404, error: 'No faces enrolled yet' };
+      const json = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+      const students = Array.isArray(json.students) ? json.students : [];
+      let idx = uuid ? students.findIndex((st) => st.student_uuid === uuid) : -1;
+      if (idx === -1) {
+        // Legacy fallback: only entries with no UUID link may match by name.
+        const byName = students
+          .map((st, i) => ({ st, i }))
+          .filter(({ st }) => !st.student_uuid && (st.name || '').trim().toLowerCase() === target);
+        if (byName.length > 1) {
+          return { status: 409, error: 'Several legacy enrollments share this name; re-enroll them before removing' };
+        }
+        if (byName.length === 1) idx = byName[0].i;
+      }
+      if (idx === -1) return { status: 404, error: 'That student has no enrolled face' };
+      const [removed] = students.splice(idx, 1);
+      json.students = students;
+      writeJsonAtomic(dbPath, json);
+      return { removed };
+    });
+    if (!outcome.removed) return res.status(outcome.status).json({ error: outcome.error });
+    const { removed } = outcome;
+    logAudit(req.actor.id, 'face.unenroll', removed.student_uuid || null, { name: removed.name });
     const aiRunning = !!(aiProcess && aiProcess.exitCode === null);
     return res.json({ success: true, name: removed.name, aiRunning });
   } catch (e) {
@@ -2007,15 +2321,15 @@ async function startAiProcess(req) {
   // Detection size + match threshold come from the Admin Panel's settings
   // row (cached, fail-safe defaults), so the admin tunes them without code.
   const settings = await getAppSettings();
-  console.log(`[AI] start: det_size=${settings.det_size} threshold=${settings.match_threshold}`);
+  console.log(`[AI] start: camera=${maskCameraSource(CAMERA_SOURCE)} det_size=${settings.det_size} threshold=${settings.match_threshold}`);
 
-  const cameraIndex = process.env.CAMERA_INDEX || '0';
   const child = spawn(pythonExe, [
     '-u', script,
-    '--camera', cameraIndex,
+    '--camera', CAMERA_SOURCE,
     '--det-size', String(settings.det_size),
     '--threshold', String(settings.match_threshold),
     '--classroom', String(settings.classroom_label),
+    '--stream-port', String(AI_PORT),
   ], {
     cwd: aiDir,
     windowsHide: false, // let the OpenCV window be visible
@@ -2026,6 +2340,10 @@ async function startAiProcess(req) {
       // unicode arrows / em-dashes on Windows' default cp1252 codepage.
       PYTHONIOENCODING: 'utf-8',
       PYTHONUTF8: '1',
+      // Post detections back to THIS server's port (3002 on the test branch).
+      PRISM_API_URL: `http://localhost:${PORT}/api/attendance`,
+      // Enrollment file the recognizer loads (separate file in AI_TEST_MODE).
+      PRISM_ENROLLED_DB: enrolledDbPath(),
     },
   });
 
@@ -2231,10 +2549,35 @@ app.delete('/api/ai/process', requireAdmin, (req, res) => {
 // Blocks for ~5–10s until the Python child exits; the response carries the result.
 // Admin-only — we do NOT allow teachers here because enrollment writes face
 // embeddings to enrolled_students.json, which is a sensitive operation.
+// The Python child writes that file itself, outside withEnrollJsonLock, so
+// it must never overlap another writer: it is refused (409) while another
+// CLI enrollment or a browser enrollment session is active, and while it
+// runs the browser session start and DELETE /api/ai/enrolled/:name refuse.
 app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
   const { student_id } = req.body || {};
   if (!student_id) return res.status(400).json({ error: 'student_id required' });
   if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+  if (cliEnrollBusy()) {
+    return res.status(409).json({ error: 'Another face enrollment is already running' });
+  }
+  if (browserEnrollActive()) {
+    return res.status(409).json({ error: 'A browser enrollment session is active; finish or cancel it first' });
+  }
+  // Claimed synchronously (before the Supabase awaits below) so two clicks
+  // cannot both pass the check. Released on every early return and when the
+  // child exits or fails to spawn.
+  cliEnrollStarting = true;
+  try {
+    await spawnCliEnroll(req, res, student_id);
+  } finally {
+    cliEnrollStarting = false;
+  }
+});
+
+// Lookup, consent gate and spawn for POST /api/ai/enroll. Either replies with
+// an error, or spawns the child and records it in cliEnrollChild (its exit
+// handler sends the response).
+async function spawnCliEnroll(req, res, student_id) {
 
   // Look up the student's name + class section name from Supabase
   const { data: student, error } = await supabase
@@ -2242,7 +2585,7 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     .select('full_name, class_section:class_sections(name)')
     .eq('id', student_id)
     .maybeSingle();
-  if (error || !student) return res.status(404).json({ error: 'Student not found' });
+  if (error || !student) { res.status(404).json({ error: 'Student not found' }); return; }
 
   // Server-side PDPA consent gate (defect L2: this legacy endpoint used to
   // trust the client for this). Mirrors /api/ai/enroll/session exactly: the
@@ -2257,24 +2600,27 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     .limit(1);
   if (consentErr) {
     console.error('[ai/enroll] consent lookup failed:', consentErr.message);
-    return res.status(500).json({ error: 'Failed to check biometric consent' });
+    res.status(500).json({ error: 'Failed to check biometric consent' });
+    return;
   }
   const consented = Array.isArray(consentRows) && consentRows.length > 0 && consentRows[0].granted === true;
   if (!consented) {
-    return res.status(403).json({ error: 'Parent biometric consent not granted' });
+    res.status(403).json({ error: 'Parent biometric consent not granted' });
+    return;
   }
 
   // Don't allow concurrent enrollments alongside the recognition script.
   // Both grab the same webcam (/dev/video0) and would deadlock.
   if (aiProcess && aiProcess.exitCode === null) {
-    return res.status(409).json({ error: 'Stop the AI service first before enrolling' });
+    res.status(409).json({ error: 'Stop the AI service first before enrolling' });
+    return;
   }
 
   const { aiDir, pythonExe } = aiPaths();
   const script = path.join(aiDir, 'enroll_student.py');
-  if (!fs.existsSync(script)) return res.status(500).json({ error: 'Enrollment script missing' });
+  if (!fs.existsSync(script)) { res.status(500).json({ error: 'Enrollment script missing' }); return; }
 
-  const cameraIndex = process.env.CAMERA_INDEX || '1';
+  console.log(`[AI] enroll: camera=${maskCameraSource(CAMERA_SOURCE)}`);
   const child = spawn(pythonExe, [
     '-u', script,
     '--name', student.full_name,
@@ -2283,7 +2629,7 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     // the embedding, so detections can resolve students by id — unambiguous
     // even for namesakes — instead of falling back to name matching.
     '--student-id', String(student.id),
-    '--camera', cameraIndex,
+    '--camera', CAMERA_SOURCE,
     // The admin picked this student deliberately, so a re-enrollment replaces
     // the stored embedding in place instead of tripping the duplicate guard
     // (the old interactive prompt crashed under stdio:'ignore' — EOFError).
@@ -2292,8 +2638,15 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
     cwd: aiDir,
     windowsHide: false,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+    // PRISM_ENROLLED_DB: write to the same file Express reads (test file in AI_TEST_MODE).
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PRISM_ENROLLED_DB: enrolledDbPath() },
   });
+  // Track it synchronously, before any spawn 'error' (emitted on nextTick)
+  // can fire, so the busy flag is always released.
+  cliEnrollChild = child;
+  const release = () => { if (cliEnrollChild === child) cliEnrollChild = null; };
+  child.on('exit', release);
+  child.on('error', release);
 
   let stdout = '';
   let stderr = '';
@@ -2309,6 +2662,7 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
   });
 
   child.on('exit', (code) => {
+    if (res.headersSent) return; // 'error' already replied
     if (code === 0) {
       logAudit(req.actor.id, 'face.enroll', student_id, { name: student.full_name });
       res.json({ success: true, message: `Enrolled ${student.full_name}` });
@@ -2323,8 +2677,8 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
       });
     }
   });
-  child.on('error', (e) => res.status(500).json({ error: e.message }));
-});
+  child.on('error', (e) => { if (!res.headersSent) res.status(500).json({ error: e.message }); });
+}
 
 // ── Browser enrollment sessions (Phase 1) ────────────────────────────────
 // In-browser enrollment: the admin's webcam (in the React page) captures the
@@ -2337,6 +2691,10 @@ app.post('/api/ai/enroll', requireAdmin, async (req, res) => {
 
 // Module-level single-session state: only one browser enrollment at a time.
 let enrollSession = null; // { id, studentId, studentName, studentClass, child, port, startedAt }
+// True while POST /api/ai/enroll/session is between its "already active"
+// check and assigning enrollSession (helper startup takes seconds). Claimed
+// synchronously, so a double-click or two admins cannot each spawn a helper.
+let enrollSessionStarting = false;
 
 // Matches enroll_student.py's default --captures (5). The helper announces
 // the authoritative per-frame count; this is only what /api/ai/enroll/session
@@ -2349,15 +2707,65 @@ const ENROLL_REQUIRED_CAPTURES = 5;
 // children, mapped to the same user-facing message below).
 const ENROLL_HELPER_START_TIMEOUT_MS = 45 * 1000;
 
-// Serialize writes to enrolled_students.json through a promise chain. The CLI
-// fallback (POST /api/ai/enroll) is the only other writer, and it can never
-// overlap a browser session: it is refused while the recognition AI runs
-// (409 rule), and this chain additionally orders concurrent completions.
+// Serialize Express's own writes to enrolled_students.json (browser
+// enrollment completion and DELETE /api/ai/enrolled/:name) through a promise
+// chain. The CLI fallback (POST /api/ai/enroll) spawns enroll_student.py,
+// which writes the file itself OUTSIDE this lock, so it is kept apart by
+// mutual exclusion instead: the CLI route refuses while a browser session
+// (or another CLI enrollment) is active, and the session start and the
+// delete route refuse while a CLI child runs. enroll_student.py also
+// re-reads the file right before saving rather than writing a stale copy.
 let enrollJsonWriteChain = Promise.resolve();
 function withEnrollJsonLock(fn) {
   const run = enrollJsonWriteChain.then(fn, fn);
   enrollJsonWriteChain = run.then(() => {}, () => {});
   return run;
+}
+
+// CLI enrollment (POST /api/ai/enroll) state. cliEnrollStarting covers the
+// Supabase lookups before the spawn; cliEnrollChild is the running child.
+let cliEnrollChild = null;
+let cliEnrollStarting = false;
+function cliEnrollBusy() {
+  return cliEnrollStarting || !!(cliEnrollChild && cliEnrollChild.exitCode === null);
+}
+function browserEnrollActive() {
+  return enrollSessionStarting || !!(enrollSession && enrollSession.child.exitCode === null);
+}
+
+// Write JSON so a crash can never leave a truncated file: write a uniquely
+// named temp file in the same directory, fsync it, then rename it over the
+// original (rename within one volume is atomic, and fs.renameSync replaces
+// an existing file on NTFS too). On Windows the rename can fail briefly with
+// EPERM/EBUSY/EACCES while another process has the target open, so it is
+// retried a few times before giving up. Same format as before: indent 2,
+// raw UTF-8 (matches enroll_student.save_database, ensure_ascii=False).
+function writeJsonAtomic(filePath, data) {
+  const dir = path.dirname(filePath);
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  const fd = fs.openSync(tmp, 'wx');
+  try {
+    try {
+      fs.writeSync(fd, JSON.stringify(data, null, 2), null, 'utf-8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const retryable = new Set(['EPERM', 'EBUSY', 'EACCES']);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, filePath);
+        return;
+      } catch (e) {
+        if (!retryable.has(e.code) || attempt >= 4) throw e;
+        // Brief synchronous back-off (50, 100, 150, 200 ms).
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (attempt + 1));
+      }
+    }
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) { /* already gone */ }
+    throw e;
+  }
 }
 
 // time.strftime("%Y-%m-%dT%H:%M:%S") equivalent in LOCAL time, the exact
@@ -2415,9 +2823,25 @@ app.post('/api/ai/enroll/session', requireAdmin, async (req, res) => {
 
   // One helper at a time. A session whose helper already died does not block
   // a new one; the frame endpoint clears the stale state on its next call.
-  if (enrollSession && enrollSession.child.exitCode === null) {
+  if (enrollSessionStarting || (enrollSession && enrollSession.child.exitCode === null)) {
     return res.status(409).json({ error: 'An enrollment session is already active' });
   }
+  // The CLI enrollment child writes enrolled_students.json outside
+  // withEnrollJsonLock, so a browser session must not start alongside it.
+  if (cliEnrollBusy()) {
+    return res.status(409).json({ error: 'A CLI face enrollment is running; try again when it finishes' });
+  }
+  enrollSessionStarting = true;
+  try {
+    return await startEnrollSession(req, res, student);
+  } finally {
+    enrollSessionStarting = false;
+  }
+});
+
+// Spawn the helper and wait for it to come up. Only called with
+// enrollSessionStarting held by the route above.
+async function startEnrollSession(req, res, student) {
 
   // Not blocked while the recognition AI runs: enrollment uses the admin's
   // browser camera, not the classroom webcam the AI child holds.
@@ -2526,7 +2950,7 @@ app.post('/api/ai/enroll/session', requireAdmin, async (req, res) => {
     student_name: student.full_name,
     required_captures: ENROLL_REQUIRED_CAPTURES,
   });
-});
+}
 
 // POST /api/ai/enroll/frame - relay one browser-camera frame to the helper.
 // Body: { session_id, image, mode? } where image is a data URL or a raw
@@ -2562,8 +2986,9 @@ app.post('/api/ai/enroll/frame', requireAdmin, async (req, res) => {
 
 // POST /api/ai/enroll/complete - ask the helper to finalize the captures
 // into one 512-float embedding, then write enrolled_students.json with EXACTLY
-// the semantics of enroll_student.py (add_student / --overwrite): an entry
-// with the same name (case-insensitive) keeps its id and gets the embedding,
+// the semantics of enroll_student.py (add_student / --overwrite): the entry
+// for the same student (by UUID, or by name for an unlinked legacy entry)
+// keeps its id and gets the embedding,
 // class, timestamp and UUID refreshed; otherwise it is appended with
 // max(existing ids)+1. Admin-only.
 app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
@@ -2607,7 +3032,7 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
   let writeResult;
   try {
     writeResult = await withEnrollJsonLock(async () => {
-      const dbPath = path.join(aiPaths().aiDir, 'enrolled_students.json');
+      const dbPath = enrolledDbPath();
       // Same load rule as enroll_student.load_database: a missing file is an
       // empty database, and students must be a list.
       let db = { students: [] };
@@ -2616,8 +3041,14 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
         if (!Array.isArray(db.students)) db.students = [];
       }
       const students = db.students;
-      const target = session.studentName.trim().toLowerCase();
-      const idx = students.findIndex((st) => (st.name || '').trim().toLowerCase() === target);
+      // Match on the Supabase UUID first. Fall back to the name ONLY for a
+      // legacy entry that has no UUID link yet (it gets linked below), so
+      // enrolling one child can never overwrite a namesake's embedding.
+      let idx = students.findIndex((st) => st.student_uuid === session.studentId);
+      if (idx === -1) {
+        const target = session.studentName.trim().toLowerCase();
+        idx = students.findIndex((st) => !st.student_uuid && (st.name || '').trim().toLowerCase() === target);
+      }
       const enrolledAt = localEnrollTimestamp(new Date());
       let result;
       if (idx !== -1) {
@@ -2647,8 +3078,9 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
       // Same save rule as enroll_student.save_database: indent 2, raw UTF-8
       // (JSON.stringify leaves non-ASCII unescaped, matching
       // ensure_ascii=False). Written inside the lock so the whole
-      // read-modify-write cycle is atomic.
-      fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf-8');
+      // read-modify-write cycle is serialized, and via a temp file + rename
+      // so a crash cannot leave the file truncated.
+      writeJsonAtomic(dbPath, db);
       return result;
     });
   } catch (e) {
@@ -2728,7 +3160,7 @@ setInterval(() => {
 }, 60 * 1000);
 
 // ── Start Server ─────────────────────────────────────────────────────────────
-reconcileAiPid(); // reclaim any AI child orphaned by a previous server run (#15)
+reconcileAiPid(); // reclaim any AI child orphaned by a previous server run
 app.listen(PORT, () => {
   console.log('');
   console.log('═══════════════════════════════════════════════════');

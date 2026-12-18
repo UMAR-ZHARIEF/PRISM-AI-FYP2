@@ -24,11 +24,13 @@ Usage:
 """
 
 import argparse
+import collections
 import datetime
 import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -52,6 +54,8 @@ import cv2
 import numpy as np
 
 import gpu_check
+from camera_source import describe_source, open_capture, parse_source
+from tiled_detect import get_faces_tiled
 
 # ── MJPEG live-stream state ───────────────────────────────────────────────────
 # The display loop encodes its annotated frame into a JPEG and stores the
@@ -156,7 +160,9 @@ def start_stream_server(port=5174):
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-DB_PATH = Path(__file__).parent / "enrolled_students.json"
+# PRISM_ENROLLED_DB lets the Express server point this at a separate file
+# (AI_TEST_MODE uses enrolled_students.test.json); default is unchanged.
+DB_PATH = Path(os.environ.get("PRISM_ENROLLED_DB") or (Path(__file__).parent / "enrolled_students.json"))
 UNKNOWN_LABEL = "Unknown"
 COLORS = {
     "attentive": (0, 255, 0),        # Green — engagement_state 'attentive'
@@ -173,6 +179,40 @@ EMOTION_INTERVAL = 2.0    # seconds between emotion-inference passes
 EMOTION_CONF_THRESHOLD = 0.15   # min YOLO score to keep an emotion box
 EMOTION_NMS_IOU = 0.45          # NMS overlap threshold for emotion boxes
 FACE_CROP_PADDING = 30          # px of context added around each face crop
+
+# Head-turn gate for the emotion model. best_v2 has no "can't tell" class, so
+# a side-on face is forced into one of its 10 emotions — measured 2026-12-03
+# on the UGREEN webcam: 20 of 23 turned frames came out disengaged (18 Sad)
+# while the subject held a neutral face. A face whose head-turn ratio (see
+# head_turn_ratio) exceeds this gets NO emotion: gray box, null emotion in the
+# payload, and the server records no engagement sample for it. 0.25 was set
+# by eye from that session, not tuned.
+HEAD_TURN_MAX = 0.25
+
+# ── Emotion confidence + smoothing + looking-away (2026-12-04) ──────────────
+# best_v2 always names SOME emotion, even when its top class score is tiny
+# (a 12% "Sad" used to turn the box red). Below EMOTION_MIN_SCORE the reading
+# is "unsure": no label, no engagement sample. Starting value, tuned on the
+# Tapo C260; raw scores are printed in the [AI] log line for that purpose.
+EMOTION_MIN_SCORE = 0.30
+# Each tracked face keeps its last EMOTION_HISTORY readings (one per emotion
+# pass) and shows the most common one, so a single bad frame cannot flip a
+# student. A label needs EMOTION_MIN_VOTES readings to be shown at all.
+EMOTION_HISTORY = 4
+EMOTION_MIN_VOTES = 2
+# Looking-away rule (project decision 2026-12-04): a brief turn is ignored
+# (no emotion, gray box), but a face turned for more than LOOK_AWAY_FRACTION
+# of the last LOOK_AWAY_WINDOW seconds is NOT FOCUSED: red box, and sampled
+# as 'disengaged'. Needs LOOK_AWAY_MIN_HISTORY seconds of track history so a
+# face that has just appeared side-on is not judged instantly.
+LOOK_AWAY_WINDOW = 10.0
+LOOK_AWAY_FRACTION = 0.6
+LOOK_AWAY_MIN_HISTORY = 5.0
+# Face tracker: a face in this cycle continues the track whose last box it
+# overlaps most (IoU >= TRACK_IOU_MIN); tracks unseen for TRACK_MAX_AGE
+# seconds are dropped.
+TRACK_IOU_MIN = 0.3
+TRACK_MAX_AGE = 3.0
 
 # ONNX export of the YOLOv8 emotion detector (built from best_v2.pt by the
 # model-export lane; best_v2.pt lives next to this script).
@@ -212,6 +252,137 @@ def engagement_state_for(emotion):
     return None
 
 
+def head_turn_ratio(kps):
+    """How far the head is turned sideways, from SCRFD's 5 keypoints.
+
+    kps rows: left eye, right eye, nose, left mouth, right mouth (x, y).
+    Returns |nose_x - eye_midpoint_x| / eye_distance_x: ~0 facing the camera,
+    growing as the head turns (the nose slides toward one eye while the eyes
+    close up in projection). None when keypoints are missing or degenerate,
+    so callers fail open and still classify the face.
+    """
+    if kps is None:
+        return None
+    kps = np.asarray(kps, dtype=np.float32)
+    if kps.shape[0] < 3:
+        return None
+    eye_dist = abs(float(kps[1][0]) - float(kps[0][0]))
+    if eye_dist < 1.0:
+        return None
+    eye_mid_x = (float(kps[0][0]) + float(kps[1][0])) / 2.0
+    return abs(float(kps[2][0]) - eye_mid_x) / eye_dist
+
+
+def is_head_turned(kps, max_ratio=HEAD_TURN_MAX):
+    """True when the face is turned too far for a trustworthy emotion read."""
+    ratio = head_turn_ratio(kps)
+    return ratio is not None and ratio > max_ratio
+
+
+def smooth_emotion(history, min_votes=EMOTION_MIN_VOTES):
+    """Most common label in `history` (None entries = unsure readings).
+
+    Returns (label, mean_confidence) or None when no label has min_votes
+    readings. history items are (label, confidence) or None.
+    """
+    votes = collections.Counter(h[0] for h in history if h)
+    if not votes:
+        return None
+    label, count = votes.most_common(1)[0]
+    if count < min_votes:
+        return None
+    confs = [h[1] for h in history if h and h[0] == label]
+    return label, float(sum(confs) / len(confs))
+
+
+def is_looking_away(turn_samples, now, window=LOOK_AWAY_WINDOW,
+                    fraction=LOOK_AWAY_FRACTION,
+                    min_history=LOOK_AWAY_MIN_HISTORY):
+    """True when the head was turned for more than `fraction` of the window.
+
+    turn_samples: (timestamp, turned_bool) pairs, oldest first. A track
+    younger than min_history seconds is never judged.
+    """
+    recent = [t for (ts, t) in turn_samples if now - ts <= window]
+    if not recent or now - turn_samples[0][0] < min_history:
+        return False
+    return sum(recent) / len(recent) > fraction
+
+
+def bbox_iou(a, b):
+    """Intersection-over-union of two [x1, y1, x2, y2] boxes."""
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0:
+        return 0.0
+    area_a = (a[2] - a[0]) * (a[3] - a[1])
+    area_b = (b[2] - b[0]) * (b[3] - b[1])
+    return float(inter / (area_a + area_b - inter))
+
+
+
+# Camera label for logs, with any password in a URL hidden (camera_source.py).
+describe_camera = describe_source
+
+
+class FaceTracker:
+    """Keeps per-face history across AI cycles by box overlap.
+
+    One track per visible face: its recent emotion readings (for
+    smooth_emotion) and head-turn samples (for is_looking_away). Used only
+    by the AI worker thread, so it needs no lock.
+    """
+
+    def __init__(self):
+        self.tracks = {}
+        self._next_id = 0
+
+    def assign(self, boxes, now):
+        """Return one track per box, creating tracks for new faces.
+
+        Best overlaps are matched first, so a face listed earlier by the
+        detector cannot take the track of a face that overlaps it better.
+        """
+        pairs = []
+        for i, box in enumerate(boxes):
+            for tid, tr in self.tracks.items():
+                iou = bbox_iou(box, tr["bbox"])
+                if iou >= TRACK_IOU_MIN:
+                    pairs.append((iou, i, tid))
+        pairs.sort(key=lambda p: p[0], reverse=True)
+        match, used = {}, set()
+        for iou, i, tid in pairs:
+            if i in match or tid in used:
+                continue
+            match[i] = tid
+            used.add(tid)
+        assigned = []
+        for i, box in enumerate(boxes):
+            tid = match.get(i)
+            if tid is None:
+                tid = self._next_id
+                self._next_id += 1
+                self.tracks[tid] = {
+                    "emotions": collections.deque(maxlen=EMOTION_HISTORY),
+                    "turns": collections.deque(),
+                }
+            tr = self.tracks[tid]
+            tr["bbox"], tr["last_seen"] = box, now
+            assigned.append(tr)
+        for tid in [t for t, tr in self.tracks.items()
+                    if now - tr["last_seen"] > TRACK_MAX_AGE]:
+            del self.tracks[tid]
+        return assigned
+
+    @staticmethod
+    def note_turn(track, turned, now):
+        turns = track["turns"]
+        turns.append((now, bool(turned)))
+        while turns and now - turns[0][0] > LOOK_AWAY_WINDOW:
+            turns.popleft()
+
+
 def engagement_color(engagement_state):
     """BGR box color for an engagement state (green/red/gray)."""
     if engagement_state == "attentive":
@@ -219,6 +390,27 @@ def engagement_color(engagement_state):
     if engagement_state == "disengaged":
         return COLORS["disengaged"]
     return COLORS["unknown_emotion"]
+
+
+def engagement_counts(entries):
+    """(engaged, total) for the HUD's "Engaged: x/y" line.
+
+    Only recognized faces count. A face is in the total when it has an
+    engagement_state (an emotion reading or the looking-away rule); faces
+    with none (brief head turn, unsure emotion) are left out, matching the
+    server, which records no sample for them. 'attentive' counts as engaged.
+    """
+    engaged = total = 0
+    for entry in entries:
+        if entry.get("name") == UNKNOWN_LABEL:
+            continue
+        state = entry.get("engagement_state")
+        if state is None:
+            continue
+        total += 1
+        if state == "attentive":
+            engaged += 1
+    return engaged, total
 
 
 # ── GPU session options ───────────────────────────────────────────────────────
@@ -448,8 +640,8 @@ class EmotionEngine:
         self.classes = read_onnx_class_names(self.session, FALLBACK_EMOTION_CLASSES)
         print(f"[EMOTION] Ready — {len(self.classes)} classes, input {size}x{size}")
 
-    def classify_face(self, face_crop):
-        """Classify one cropped face region; (emotion, confidence) or None.
+    def classify_face_detailed(self, face_crop):
+        """Classify one cropped face region; (emotion, rel_conf, raw_score) or None.
 
         The crop already centers on an InsightFace detection, so the YOLO
         model only has to label it: the highest-confidence detection wins and
@@ -497,8 +689,21 @@ class EmotionEngine:
         # Compute relative confidence distribution among the 10 emotion classes
         s_sum = anchor_scores.sum()
         rel_conf = float(anchor_scores[cls_id] / s_sum) if s_sum > 0 else float(anchor_scores[cls_id])
+        raw_score = float(anchor_scores[cls_id])
 
-        return emotion, rel_conf
+        return emotion, rel_conf, raw_score
+
+    def classify_face(self, face_crop, min_score=EMOTION_MIN_SCORE):
+        """(emotion, confidence) for one face crop, or None when unsure.
+
+        None means either no usable crop or a top class score below
+        min_score: the model is guessing, so no label is better than a
+        wrong one.
+        """
+        res = self.classify_face_detailed(face_crop)
+        if res is None or res[2] < min_score:
+            return None
+        return res[0], res[1]
 
 
 # ── InsightFace Setup ─────────────────────────────────────────────────────────
@@ -532,6 +737,31 @@ def init_face_app(det_size=(320, 320)):
     print(f"[INIT] GPU inference active: {', '.join(sorted(active))}")
     print(f"[INIT] Models loaded. Detection size: {det_size}")
     return app
+
+
+# ── Tiled detection (--tiled) ─────────────────────────────────────────────────
+# For the Tapo 4K stream1: frames are first shrunk to at most TILED_MAX_WIDTH
+# wide, then detected as overlapping native-resolution 640 tiles plus one
+# full-frame pass (tiled_detect.py), so back-row faces are not lost to the
+# 640 detector input. Without --tiled nothing here runs.
+TILED_MAX_WIDTH = 1920
+
+
+def resize_for_tiled(frame, max_width=TILED_MAX_WIDTH):
+    """Shrink `frame` so its width is at most `max_width`, keeping the aspect
+    ratio. Frames already that narrow are returned unchanged (same object)."""
+    h, w = frame.shape[:2]
+    if w <= max_width:
+        return frame
+    new_h = max(1, int(round(h * max_width / w)))
+    return cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
+
+
+def detect_faces(app, frame, tiled=False):
+    """app.get(frame) normally; tiled detection + recognition with --tiled."""
+    if tiled:
+        return get_faces_tiled(app, frame)
+    return app.get(frame)
 
 
 # ── Database ──────────────────────────────────────────────────────────────────
@@ -620,7 +850,9 @@ def match_face(embedding, enrolled_names, enrolled_embeddings, threshold=0.4,
 
 # ── Dashboard Communication ───────────────────────────────────────────────────
 
-API_URL = "http://localhost:3001/api/attendance"
+# server.js sets PRISM_API_URL to its own port when it spawns this script
+# (3002 on the test branch); 3001 stays the default for manual runs.
+API_URL = os.environ.get('PRISM_API_URL', "http://localhost:3001/api/attendance")
 # The Express bridge rejects POST /api/attendance unless it carries the shared
 # secret as the X-API-Key header. SET AI_BRIDGE_KEY in the environment BEFORE
 # running this script (same value as server/.env — see server/.env.example);
@@ -766,6 +998,33 @@ def build_absent_rows(seen_snapshot, now_monotonic,
     return rows
 
 
+def payload_row(r):
+    """One recognized face's /api/attendance detection row.
+
+    emotion / emotion_confidence are null when no emotion is attached to the
+    face right now — including looking-away faces, which still carry
+    engagement_state 'disengaged' but no measured emotion.
+    """
+    student_name, student_class = split_display_name(r["name"])
+    looking_away = bool(r.get("looking_away"))
+    emotion = None if looking_away else r.get("emotion")
+    emotion_conf = None if looking_away else r.get("emotion_confidence")
+    return {
+        "student_name": student_name,
+        "student_class": student_class,
+        # year is re-derived server-side from the student record.
+        # Exact-match attendance: Supabase UUID from the enrollment record
+        # (null -> server falls back to name matching for old data).
+        "student_uuid": r.get("student_uuid"),
+        "similarity_score": round(float(r["similarity"]), 4),
+        "status": "Present",
+        "emotion": emotion,
+        "engagement_state": r.get("engagement_state"),
+        "emotion_confidence": (round(float(emotion_conf), 4)
+                               if emotion_conf is not None else None),
+    }
+
+
 def send_to_dashboard(recognized_list):
     """Send recognized student data to the local web dashboard."""
     payload = {
@@ -792,7 +1051,8 @@ def send_to_dashboard(recognized_list):
 
 # ── AI Worker (Thread 2) ──────────────────────────────────────────────────────
 
-def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event):
+def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event,
+                   tiled=False):
     """Thread-2 body: detection + recognition + emotion on the shared frame.
 
     Consumes only every DETECT_EVERY_N-th NEW camera frame (skipping keeps
@@ -805,8 +1065,9 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event)
     frames_seen = 0
     last_seq = -1
     last_emotion_time = 0.0
-    last_emotions = []   # per-face (emotion, confidence) from the last emotion pass
     last_log_time = 0.0
+    tracker = FaceTracker()   # per-face emotion history + head-turn samples
+    raw_scores_log = []       # raw emotion scores since the last [AI] log line
 
     # ── Watchdog state (self-healing for silently degraded detection) ──
     silent_cycles = 0          # consecutive cycles with 0 faces detected
@@ -847,7 +1108,7 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event)
         results = []
         recognized_count = 0
         try:
-            faces = app_holder[0].get(frame)
+            faces = detect_faces(app_holder[0], frame, tiled=tiled)
         except Exception as e:
             print(f"[AI] detection error: {e}", flush=True)
             continue
@@ -868,11 +1129,15 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event)
                 "similarity": sim_score,
                 "student_uuid": student_uuid,
                 "det_score": det_score,
+                # Turned faces skip the emotion model (see HEAD_TURN_MAX).
+                "head_turned": is_head_turned(getattr(face, "kps", None)),
                 # Emotion fields default to None; filled from the face's
                 # own crop classification below.
                 "emotion": None,
                 "engagement_state": None,
                 "emotion_confidence": None,
+                "emotion_unsure": False,
+                "looking_away": False,
             })
 
         # ── Detection watchdog: a long silent streak usually means the GPU
@@ -901,25 +1166,53 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event)
         # Each face is classified on its own padded crop; the per-face label
         # is carried forward between passes positionally (faces keep their
         # last emotion until the next pass rebuilds the list).
+        # Each face is matched to a track (box overlap) so its readings and
+        # head-turn samples follow the person, not their list position.
         now = time.time()
+        tracks = tracker.assign([np.asarray(e["bbox"], dtype=np.float32)
+                                 for e in results], now)
+        for entry, track in zip(results, tracks):
+            FaceTracker.note_turn(track, entry["head_turned"], now)
+
         if emotion_engine is not None and now - last_emotion_time >= EMOTION_INTERVAL:
-            fresh_emotions = []
-            for entry in results:
+            for entry, track in zip(results, tracks):
+                if entry["head_turned"]:
+                    continue  # don't let the model guess a side-on face
                 face_crop = crop_face_with_padding(frame, entry["bbox"])
                 try:
-                    fresh_emotions.append(emotion_engine.classify_face(face_crop))
+                    res = emotion_engine.classify_face_detailed(face_crop)
                 except Exception as e:
                     print(f"[EMOTION] inference error: {e}", flush=True)
-                    fresh_emotions.append(None)
-            last_emotions = fresh_emotions
+                    res = None
+                if res is not None:
+                    raw_scores_log.append(res[2])
+                # Below EMOTION_MIN_SCORE the reading is "unsure" (None):
+                # it still takes a slot in the history, so a run of unsure
+                # readings pushes an old label out.
+                track["emotions"].append(
+                    (res[0], res[1]) if res is not None and res[2] >= EMOTION_MIN_SCORE
+                    else None)
             last_emotion_time = now
-        for idx, entry in enumerate(results):
-            cached = last_emotions[idx] if idx < len(last_emotions) else None
-            if cached is not None:
-                emotion, conf = cached
-                entry["emotion"] = emotion
-                entry["emotion_confidence"] = conf
-                entry["engagement_state"] = engagement_state_for(emotion)
+
+        for entry, track in zip(results, tracks):
+            if is_looking_away(track["turns"], now):
+                # Turned most of the last LOOK_AWAY_WINDOW seconds: not focused.
+                entry["looking_away"] = True
+                entry["engagement_state"] = "disengaged"
+                continue
+            if entry["head_turned"]:
+                continue  # brief turn: no label, gray box
+            smoothed = smooth_emotion(track["emotions"])
+            if smoothed is None:
+                entry["emotion_unsure"] = any(h is None for h in track["emotions"])
+                continue
+            emotion, conf = smoothed
+            entry["emotion"] = emotion
+            entry["emotion_confidence"] = conf
+            entry["engagement_state"] = engagement_state_for(emotion)
+        # A looking-away entry keeps emotion None: nothing was measured, so
+        # the payload sends engagement_state 'disengaged' with a null emotion
+        # (see payload_row) rather than a guessed label.
 
         # ── 60-second sustained-absence map update ──
         # Every identity matched THIS pass refreshes its last_seen timestamp,
@@ -937,8 +1230,14 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event)
 
         if now - last_log_time >= 5.0:
             emotions = [r["emotion"] for r in results if r["emotion"]]
+            away = sum(1 for r in results if r["looking_away"])
+            unsure = sum(1 for r in results if r["emotion_unsure"])
+            raw = (f"{min(raw_scores_log):.2f}-{max(raw_scores_log):.2f}"
+                   if raw_scores_log else "-")
             print(f"[AI] Faces: {len(results)} | Recognized: {recognized_count} | "
-                  f"Emotions: {emotions}", flush=True)
+                  f"Emotions: {emotions} | Unsure: {unsure} | "
+                  f"LookingAway: {away} | RawScores: {raw}", flush=True)
+            raw_scores_log = []
             last_log_time = now
 
 
@@ -948,7 +1247,8 @@ def draw_face_result(frame, entry):
     """Draw bounding box, name, and scores for one cached recognition result.
 
     Box color encodes engagement: green = attentive, red = disengaged,
-    gray = no emotion attached (model missing or no crop classified yet).
+    gray = no emotion attached (model missing, unsure reading, or a brief
+    head turn). A face turned for most of LOOK_AWAY_WINDOW is red: not focused.
     """
     bbox = np.asarray(entry["bbox"])
     x1, y1, x2, y2 = bbox.astype(int)
@@ -974,9 +1274,15 @@ def draw_face_result(frame, entry):
 
     # Similarity score below box, with the emotion label next to it
     below = f"Sim: {score:.2f} | Det: {det_score:.2f}"
-    if emotion:
+    if entry.get("looking_away"):
+        below += " | NOT FOCUSED: looking away"
+    elif emotion:
         conf_text = f" ({emotion_conf:.2f})" if emotion_conf is not None else ""
         below += f" | {emotion}{conf_text}"
+    elif entry.get("head_turned"):
+        below += " | Head turned"
+    elif entry.get("emotion_unsure"):
+        below += " | Unsure"
     cv2.putText(frame, below, (x1, y2 + 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
 
@@ -1038,23 +1344,13 @@ def run_recognition(args):
     app_holder = [app]
 
     # Open camera
-    camera_source = args.camera
-    if camera_source.isdigit():
-        camera_source = int(camera_source)
-
-    # Use the DEFAULT backend (MSMF on modern Windows) — DirectShow (CAP_DSHOW)
-    # can produce black frames after Windows restarts or driver updates, while
-    # MSMF (the same backend the Windows Camera app uses) works reliably.
-    # Only force CAP_DSHOW if MSMF fails to open the device.
-    if isinstance(camera_source, int):
-        # Try DirectShow first on Windows for instant hardware response, fallback to default/MSMF
-        cap = cv2.VideoCapture(camera_source, cv2.CAP_DSHOW)
-        if not cap.isOpened():
-            cap = cv2.VideoCapture(camera_source)
-    else:
-        cap = cv2.VideoCapture(camera_source)
+    # Index: DirectShow first, then the default backend (MSMF) for the same
+    # device. URL: TCP with open/read timeouts, so a dropped camera fails
+    # instead of hanging. See camera_source.py.
+    camera_source = parse_source(args.camera)
+    cap = open_capture(camera_source)
     if not cap.isOpened():
-        print(f"[ERROR] Cannot open camera: {args.camera}")
+        print(f"[ERROR] Cannot open camera: {describe_camera(args.camera)}")
         sys.exit(1)
 
     actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -1071,10 +1367,12 @@ def run_recognition(args):
 
     print(f"\n{'='*60}")
     print(f"  PRISM-AI — Real-Time Face Recognition + Emotion")
-    print(f"  Threshold: {args.threshold} | Camera: {args.camera}")
+    print(f"  Threshold: {args.threshold} | Camera: {describe_camera(args.camera)}")
     print(f"  Enrolled students: {len(enrolled_names)}")
     print(f"  Detection every {DETECT_EVERY_N} frames | Emotion every "
           f"{EMOTION_INTERVAL:.0f}s")
+    if args.tiled:
+        print(f"  Tiled detection ON (frames resized to <= {TILED_MAX_WIDTH} wide)")
     print(f"  Press 'q' to quit | 'd' to toggle debug view")
     print(f"{'='*60}\n")
 
@@ -1087,6 +1385,7 @@ def run_recognition(args):
     ai_thread = threading.Thread(
         target=ai_worker_loop,
         args=(app_holder, emotion_engine, db_holder, args.threshold, stop_event),
+        kwargs={"tiled": args.tiled},
         daemon=True,
         name="prism-ai-worker",
     )
@@ -1101,6 +1400,10 @@ def run_recognition(args):
                     break
                 print("[ERROR] Failed to read frame")
                 continue
+            if args.tiled:
+                # 4K -> at most 1920 wide, before display and detection, so
+                # boxes and the drawn frame share one coordinate space.
+                frame = resize_for_tiled(frame)
 
             # Publish the raw frame for the AI worker (reference swap under
             # the shared lock — no copy, the lock is held for microseconds).
@@ -1116,17 +1419,11 @@ def run_recognition(args):
             # ── Visualization (cached boxes only — never blocks on GPU) ──
             display = frame.copy()
             recognized_count = 0
-            engaged_count = 0
-            engaged_total = 0
             for entry in results:
                 if entry["name"] != UNKNOWN_LABEL:
                     recognized_count += 1
-                    emotion = entry.get("emotion")
-                    if emotion:
-                        engaged_total += 1
-                        if entry.get("engagement_state") == "attentive":
-                            engaged_count += 1
                 draw_face_result(display, entry)
+            engaged_count, engaged_total = engagement_counts(results)
 
             draw_hud(display, fps, len(results), recognized_count,
                      engaged_count, engaged_total)
@@ -1149,33 +1446,8 @@ def run_recognition(args):
 
             # ── Send to Dashboard (every SEND_INTERVAL seconds) ──
             if time.time() - last_send_time >= SEND_INTERVAL:
-                recognized_students = []
-                for r in results:
-                    if r["name"] != UNKNOWN_LABEL:
-                        # Name and class from "Name (Class)" format via the
-                        # same helper the synthetic absence rows use.
-                        student_name, student_class = split_display_name(r["name"])
-
-                        emotion_conf = r.get("emotion_confidence")
-                        recognized_students.append({
-                            "student_name": student_name,
-                            "student_class": student_class,
-                            # year is re-derived server-side from the student record
-                            # Exact-match attendance: Supabase UUID from the
-                            # enrollment record (null → server falls back to
-                            # name matching for old data).
-                            "student_uuid": r.get("student_uuid"),
-                            "similarity_score": round(float(r["similarity"]), 4),
-                            "status": "Present",
-                            # Emotion-engine additions (null when no emotion
-                            # label is attached to this face right now).
-                            "emotion": r.get("emotion"),
-                            "engagement_state": r.get("engagement_state"),
-                            "emotion_confidence": (
-                                round(float(emotion_conf), 4)
-                                if emotion_conf is not None else None
-                            ),
-                        })
+                recognized_students = [payload_row(r) for r in results
+                                       if r["name"] != UNKNOWN_LABEL]
 
                 # ── 60-second sustained-absence rows (payload-only) ──
                 # Snapshot the last-seen map under its lock (entries copied),
@@ -1248,7 +1520,7 @@ def run_recognition(args):
 
 # ── Entry Point ───────────────────────────────────────────────────────────────
 
-def main():
+def build_arg_parser():
     parser = argparse.ArgumentParser(
         description="PRISM-AI — Real-Time Face Recognition + Emotion (Edge Service)"
     )
@@ -1267,9 +1539,15 @@ def main():
                              "(default: best_v2.onnx next to this script)")
     parser.add_argument("--classroom", type=str, default="CLASS_1A",
                         help="label stamped on outgoing detections; matches app_settings.classroom_label")
+    parser.add_argument("--tiled", action="store_true",
+                        help="Tiled face detection for far faces (resizes frames "
+                             f"to <= {TILED_MAX_WIDTH} wide; meant for the Tapo 4K stream1)")
+    return parser
 
+
+def main():
     global CLASSROOM_LABEL
-    args = parser.parse_args()
+    args = build_arg_parser().parse_args()
     # Startup override: server.js spawns this script with the admin-editable
     # app_settings label (migration 0012). send_to_dashboard reads the module
     # constant from its worker thread, so one assignment here covers it.

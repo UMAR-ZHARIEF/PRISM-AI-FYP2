@@ -1,0 +1,16 @@
+{
+  "_about": "Trials for scripts/accuracy_test.py. 'person' trials run once per participant; 'group' and 'stranger' run once. expect_emotion uses the groups in accuracy_test.py (neutral / happy / sad).",
+  "sample_interval_s": 0.5,
+  "trials": [
+    {"id": "P1", "kind": "person", "title": "Face the camera at 1 m", "distance_m": 1, "angle": "front", "duration_s": 30},
+    {"id": "P2", "kind": "person", "title": "Face the camera at 2 m", "distance_m": 2, "angle": "front", "duration_s": 30},
+    {"id": "P3", "kind": "person", "title": "Face the camera at 4 m", "distance_m": 4, "angle": "front", "duration_s": 30},
+    {"id": "P4", "kind": "person", "title": "At 2 m, turn about 30 degrees", "distance_m": 2, "angle": "30deg", "duration_s": 30},
+    {"id": "E1", "kind": "person", "title": "At 2 m, NEUTRAL face", "distance_m": 2, "angle": "front", "duration_s": 10, "expect_emotion": "neutral"},
+    {"id": "E2", "kind": "person", "title": "At 2 m, SMILE (happy)", "distance_m": 2, "angle": "front", "duration_s": 10, "expect_emotion": "happy"},
+    {"id": "E3", "kind": "person", "title": "At 2 m, SAD face", "distance_m": 2, "angle": "front", "duration_s": 10, "expect_emotion": "sad"},
+    {"id": "L1", "kind": "person", "title": "At 2 m, LOOK AWAY (side or down)", "distance_m": 2, "angle": "away", "duration_s": 10, "expect_away": true},
+    {"id": "G1", "kind": "group", "title": "Everyone sits together like a class row, facing the camera", "distance_m": 3, "angle": "front", "duration_s": 30},
+    {"id": "S1", "kind": "stranger", "title": "Only NON-enrolled people in front of the camera at 2 m", "distance_m": 2, "angle": "front", "duration_s": 30}
+  ]
+}

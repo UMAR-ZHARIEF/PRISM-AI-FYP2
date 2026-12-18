@@ -5,12 +5,19 @@ Uses InsightFace (SCRFD + ArcFace) for face detection and 512-d embedding extrac
 
 Usage:
     python enroll_student.py --name "Ahmad bin Ali" --class "3A" --camera 0
+    python enroll_student.py --name "Ahmad bin Ali" --class "3A" --auto \
+        --camera rtsp://USER:PASS@192.168.1.18:554/stream2
+
+--camera takes a webcam index or a stream URL. Without --camera, the
+PRISM_CAMERA env var is used (keeps the password out of shell history),
+then 0.
 """
 
 import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -18,6 +25,7 @@ import cv2
 import numpy as np
 
 import gpu_check
+from camera_source import describe_source, open_capture, parse_source
 
 # ── InsightFace Setup ─────────────────────────────────────────────────────────
 
@@ -50,7 +58,9 @@ def init_face_app(det_size=(640, 640)):
 
 # ── Database (Local JSON) ────────────────────────────────────────────────────
 
-DB_PATH = Path(__file__).parent / "enrolled_students.json"
+# PRISM_ENROLLED_DB lets the Express server point this at a separate file
+# (AI_TEST_MODE uses enrolled_students.test.json); default is unchanged.
+DB_PATH = Path(os.environ.get("PRISM_ENROLLED_DB") or (Path(__file__).parent / "enrolled_students.json"))
 
 
 def load_database():
@@ -62,9 +72,37 @@ def load_database():
 
 
 def save_database(db):
-    """Save enrolled students to local JSON file."""
-    with open(DB_PATH, "w", encoding="utf-8") as f:
-        json.dump(db, f, indent=2, ensure_ascii=False)
+    """Save enrolled students to local JSON file, atomically.
+
+    Writes a uniquely named temp file in the same directory, fsyncs it, then
+    os.replace()s it over the original, so a crash mid-write can never leave
+    a truncated enrolled_students.json behind. On Windows the replace can
+    briefly fail with PermissionError while another process (Express or the
+    recognition script) has the file open, so it is retried a few times.
+    """
+    db_path = Path(DB_PATH)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{db_path.name}.", suffix=".tmp", dir=str(db_path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(db, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, db_path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def add_student(db, name, class_name, embedding, student_uuid=None):
@@ -90,43 +128,79 @@ def add_student(db, name, class_name, embedding, student_uuid=None):
     return student_id
 
 
+def _norm_name(name):
+    return (name or "").strip().lower()
+
+
+def find_existing_entry(students, name, student_uuid=None):
+    """Return the stored entry this enrollment should replace, or None.
+
+    With a Supabase UUID (the server always passes --student-id), match on
+    student_uuid first. Fall back to the name ONLY for a legacy entry that
+    has no UUID link yet (it gets linked on overwrite), so enrolling one
+    child can never overwrite a namesake who is linked to a different UUID.
+    Same rule as POST /api/ai/enroll/complete in server.js.
+
+    Without a UUID (manual CLI run), match on the name as before.
+    """
+    target = _norm_name(name)
+    if student_uuid:
+        for student in students:
+            if student.get("student_uuid") == student_uuid:
+                return student
+        for student in students:
+            if (not student.get("student_uuid")
+                    and _norm_name(student.get("name")) == target):
+                return student
+        return None
+    for student in students:
+        if _norm_name(student.get("name")) == target:
+            return student
+    return None
+
+
 # ── Enrollment Logic ─────────────────────────────────────────────────────────
 
-def capture_embeddings(app, camera_index=0, num_captures=5, delay_between=1.0):
+def capture_embeddings(app, camera_index=0, num_captures=5, delay_between=1.0,
+                       auto=False):
     """
     Capture multiple face embeddings from the webcam.
     Returns the averaged embedding for robustness.
     
     Args:
         app: InsightFace FaceAnalysis instance
-        camera_index: Camera device index
+        camera_index: Webcam index (int) or stream URL (str)
         num_captures: Number of embeddings to capture and average
         delay_between: Seconds between captures
+        auto: Capture automatically whenever exactly one clear face is seen
     
     Returns:
         numpy.ndarray: Averaged 512-d embedding, or None if failed
     """
-    # Use DirectShow backend explicitly; let camera pick its native resolution
-    # (forcing 1280x720 breaks low-res cameras like UGREEN's default 640x480)
-    cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+    label = describe_source(camera_index)
+    cap = open_capture(camera_index)
 
     if not cap.isOpened():
-        print(f"[ERROR] Cannot open camera {camera_index}")
+        print(f"[ERROR] Cannot open {label}")
         return None
     
     embeddings = []
     capture_count = 0
+    last_capture = 0.0  # auto mode: time of the previous capture
     
     print(f"\n{'='*60}")
     print(f"  PRISM-AI Student Enrollment — Face Capture")
     print(f"  Capturing {num_captures} embeddings. Look at the camera.")
-    print(f"  Press 'c' to capture | 'q' to quit")
+    if auto:
+        print(f"  AUTO mode: captures when one clear face is seen | 'c' also captures | 'q' to quit")
+    else:
+        print(f"  Press 'c' to capture | 'q' to quit")
     print(f"{'='*60}\n")
     
     while capture_count < num_captures:
         ret, frame = cap.read()
         if not ret:
-            print("[ERROR] Failed to read frame from camera")
+            print(f"[ERROR] Failed to read frame from {label}")
             break
         
         # Run face detection
@@ -169,7 +243,8 @@ def capture_embeddings(app, camera_index=0, num_captures=5, delay_between=1.0):
                 for kp in face.kps:
                     cv2.circle(display, (int(kp[0]), int(kp[1])), 3, (255, 0, 0), -1)
             
-            cv2.putText(display, "Press 'c' to capture this face", (10, 70),
+            hint = "Hold still - auto capturing" if auto else "Press 'c' to capture this face"
+            cv2.putText(display, hint, (10, 70),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
         
         cv2.imshow("PRISM-AI Enrollment", display)
@@ -179,7 +254,12 @@ def capture_embeddings(app, camera_index=0, num_captures=5, delay_between=1.0):
             print("[INFO] Enrollment cancelled by user.")
             break
         
-        if key == ord('c') and len(faces) == 1:
+        # Auto mode spaces captures with a timer instead of sleep(), so a
+        # stream's buffered frames don't go stale between captures.
+        auto_ready = (auto and len(faces) == 1 and faces[0].det_score >= 0.5
+                      and time.time() - last_capture >= delay_between)
+
+        if (key == ord('c') or auto_ready) and len(faces) == 1:
             face = faces[0]
             
             if face.det_score < 0.5:
@@ -203,7 +283,10 @@ def capture_embeddings(app, camera_index=0, num_captures=5, delay_between=1.0):
             # Brief pause for user to change angle
             if capture_count < num_captures:
                 print(f"  --> Slightly turn your head for the next capture...")
-                time.sleep(delay_between)
+                if auto:
+                    last_capture = time.time()
+                else:
+                    time.sleep(delay_between)
     
     cap.release()
     cv2.destroyAllWindows()
@@ -238,8 +321,14 @@ def main():
     parser.add_argument("--name", required=True, help="Student full name")
     parser.add_argument("--class", dest="class_name", required=True, 
                         help="Class assignment (e.g., '3A')")
-    parser.add_argument("--camera", type=int, default=0, 
-                        help="Camera device index (default: 0)")
+    parser.add_argument("--camera", type=str,
+                        default=os.environ.get("PRISM_CAMERA", "0"),
+                        help="Webcam index or stream URL, e.g. "
+                             "rtsp://USER:PASS@HOST:554/stream2 "
+                             "(default: $PRISM_CAMERA, else 0)")
+    parser.add_argument("--auto", action="store_true",
+                        help="Capture automatically once a single clear face "
+                             "is seen ('c' and 'q' still work)")
     parser.add_argument("--captures", type=int, default=5,
                         help="Number of face captures to average (default: 5)")
     parser.add_argument("--det-size", type=int, default=640,
@@ -251,17 +340,14 @@ def main():
                         help='Student UUID from Supabase (optional — enables exact-match attendance)')
 
     args = parser.parse_args()
+    camera = parse_source(args.camera.strip())
 
     # Duplicate check BEFORE any camera/model work. This script is spawned by
     # Express with stdin ignored, so the old interactive "Overwrite? (y/n)"
     # prompt died with EOFError — replaced by the explicit --overwrite flag,
     # and failing fast here means no camera window ever opens just to refuse.
     db = load_database()
-    existing = None
-    for student in db["students"]:
-        if student["name"].lower() == args.name.lower():
-            existing = student
-            break
+    existing = find_existing_entry(db["students"], args.name, args.student_id)
 
     if existing and not args.overwrite:
         print(f"[FAILED] Student '{args.name}' is already enrolled (ID: {existing['id']}).")
@@ -274,14 +360,29 @@ def main():
     # Capture embeddings
     embedding = capture_embeddings(
         app,
-        camera_index=args.camera,
+        camera_index=camera,
         num_captures=args.captures,
+        auto=args.auto,
     )
     
     if embedding is None:
         print("\n[FAILED] Enrollment failed. No embedding captured.")
         sys.exit(1)
     
+    # Capture takes seconds, and another writer (the admin's remove-face
+    # route, or a browser enrollment) may have changed the file meanwhile.
+    # Re-load it now and merge the new entry into the fresh copy instead of
+    # writing back the stale one read before capture. Same matching rule
+    # (find_existing_entry: UUID first, unlinked legacy name fallback).
+    db = load_database()
+    if not isinstance(db.get("students"), list):
+        db["students"] = []
+    existing = find_existing_entry(db["students"], args.name, args.student_id)
+    if existing and not args.overwrite:
+        print(f"[FAILED] Student '{args.name}' was enrolled while capturing (ID: {existing['id']}).")
+        print("         Re-run with --overwrite to replace the stored embedding.")
+        sys.exit(2)
+
     if existing:
         # Re-enrollment: replace in place, keep the id, and refresh the class
         # in case the student moved sections since the first enrollment.

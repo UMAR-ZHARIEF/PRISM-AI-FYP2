@@ -288,6 +288,7 @@ export default function Engagement() {
                     <th>Class</th>
                     <th>Attentive</th>
                     <th>Disengaged</th>
+                    <th>Off Camera</th>
                     <th>Dominant Emotion</th>
                     <th>At Risk</th>
                   </tr>
@@ -314,6 +315,11 @@ export default function Engagement() {
                         <td className="tnum">
                           {typeof s.disengagedPct === 'number'
                             ? <span className="badge badge-absent mono">{s.disengagedPct}%</span>
+                            : <span className="mono">—</span>}
+                        </td>
+                        <td className="tnum">
+                          {typeof s.offCameraPct === 'number'
+                            ? <span className="badge badge-late mono">{s.offCameraPct}%</span>
                             : <span className="mono">—</span>}
                         </td>
                         <td>

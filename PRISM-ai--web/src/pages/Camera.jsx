@@ -405,7 +405,10 @@ export default function Camera() {
                       {det.year ? `Year ${det.year} ` : ''}{det.class || ''}
                     </span>
                   </div>
-                  <span className={`badge badge-${status === 'late' ? 'late' : status === 'absent' ? 'absent' : 'present'}`}>
+                  <span
+                    className={`badge badge-${status === 'late' ? 'late' : status === 'absent' ? 'absent' : 'present'}`}
+                    title={det.manualMark ? 'Marked by a teacher (overrides the camera)' : undefined}
+                  >
                     {status}
                   </span>
                   <span className="live-cam-detection-time mono">{det.timeIn || '—'}</span>

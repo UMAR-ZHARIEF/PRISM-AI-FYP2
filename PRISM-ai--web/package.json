@@ -4,10 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "vite --mode manual-student-entry --port 5176 --strictPort",
+    "build": "vite build --mode manual-student-entry",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview --mode manual-student-entry --port 5177 --strictPort"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.105.4",

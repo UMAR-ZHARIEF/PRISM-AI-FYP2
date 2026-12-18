@@ -208,7 +208,7 @@
   - Hardware & software requirements (DirectML GPU).
   - Quickstart and step-by-step installation instructions.
   - Role-Based Access Control (RBAC) permission matrix.
-  - Seeded demo account credentials (`Welcome123!`).
+  - Seeded demo account credentials (`<see password manager>`).
   - Troubleshooting & FAQ guide.
 - Committed as `[syed fa7676a]` and pushed to GitHub.
 

@@ -109,8 +109,7 @@ export default function LegalGate({ children }) {
   };
 
   // No session → render children (other guards will deal with auth).
-  // Still checking → render children (avoid layout flash). The gate will
-  // appear once the async check completes.
+  // Still checking → keep protected content hidden until verification finishes.
   // Check errored → fail closed: only the retry card, never the children.
   if (!session) return children;
 
@@ -154,86 +153,85 @@ export default function LegalGate({ children }) {
     );
   }
 
-  if (accepted === null || accepted === true) {
+  if (accepted === true) {
     return children;
   }
 
+  if (accepted === null) return null;
+
   return (
-    <>
-      {children}
-      <div
-        className="legal-gate-overlay"
-        role="dialog"
-        aria-modal="true"
-        ref={overlayRef}
-        onKeyDown={trapTabFocus}
-      >
-        <div className="legal-gate-modal">
-          <span className="tape tl" />
-          <span className="tape tr" />
+    <div
+      className="legal-gate-overlay"
+      role="dialog"
+      aria-modal="true"
+      ref={overlayRef}
+      onKeyDown={trapTabFocus}
+    >
+      <div className="legal-gate-modal">
+        <span className="tape tl" />
+        <span className="tape tr" />
 
-          <div className="legal-gate-header">
-            <AlertCircle size={28} />
-            <h2>
-              <span className="word k">Policy</span>{' '}
-              <span className="word r">Update</span>
-            </h2>
-          </div>
+        <div className="legal-gate-header">
+          <AlertCircle size={28} />
+          <h2>
+            <span className="word k">Policy</span>{' '}
+            <span className="word r">Update</span>
+          </h2>
+        </div>
 
-          <p className="legal-gate-lead">
-            We&rsquo;ve updated our policies. Before you can continue using PRISM-AI,
-            please review and accept the latest versions.
-          </p>
+        <p className="legal-gate-lead">
+          We&rsquo;ve updated our policies. Before you can continue using PRISM-AI,
+          please review and accept the latest versions.
+        </p>
 
-          <ul className="legal-gate-links">
-            <li>
-              <Link to="/terms" target="_blank" rel="noopener noreferrer" className="pencil-link">
-                Read Terms of Service <ExternalLink size={14} />
-              </Link>
-            </li>
-            <li>
-              <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="pencil-link">
-                Read Privacy Policy <ExternalLink size={14} />
-              </Link>
-            </li>
-          </ul>
+        <ul className="legal-gate-links">
+          <li>
+            <Link to="/terms" target="_blank" rel="noopener noreferrer" className="pencil-link">
+              Read Terms of Service <ExternalLink size={14} />
+            </Link>
+          </li>
+          <li>
+            <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="pencil-link">
+              Read Privacy Policy <ExternalLink size={14} />
+            </Link>
+          </li>
+        </ul>
 
-          <label className="legal-gate-agree">
-            <input
-              type="checkbox"
-              checked={agreed}
-              onChange={(e) => setAgreed(e.target.checked)}
-            />
-            <span>
-              I have read and agree to the updated <Link to="/terms" target="_blank">Terms of Service</Link>{' '}
-              and <Link to="/privacy" target="_blank">Privacy Policy</Link>.
-            </span>
-          </label>
+        <label className="legal-gate-agree">
+          <input
+            type="checkbox"
+            checked={agreed}
+            onChange={(e) => setAgreed(e.target.checked)}
+          />
+          <span>
+            I have read and agree to the updated <Link to="/terms" target="_blank">Terms of Service</Link>{' '}
+            and <Link to="/privacy" target="_blank">Privacy Policy</Link>.
+          </span>
+        </label>
 
-          {errorMessage && (
-            <p className="legal-gate-error" role="alert">{errorMessage}</p>
-          )}
+        {errorMessage && (
+          <p className="legal-gate-error" role="alert">{errorMessage}</p>
+        )}
 
-          <div className="legal-gate-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleAccept}
-              disabled={recording || !agreed}
-            >
-              {recording ? 'Saving…' : 'I Agree and Continue'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={handleSignOut}
-              disabled={recording}
-            >
-              Sign Out
-            </button>
-          </div>
+        <div className="legal-gate-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleAccept}
+            disabled={recording || !agreed}
+          >
+            {recording ? 'Saving…' : 'I Agree and Continue'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={handleSignOut}
+            disabled={recording}
+          >
+            Sign Out
+          </button>
         </div>
       </div>
-    </>
+    </div>
   );
 }

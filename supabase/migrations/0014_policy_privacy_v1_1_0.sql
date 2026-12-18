@@ -40,3 +40,12 @@ values
    'How PRISM-AI collects, uses, stores, and protects personal data under Malaysian PDPA 2010 + Amendment 2024.',
    '2026-10-26T00:00:00Z')
 on conflict (kind, version) do nothing;
+
+-- The 1.0.0 seed in migration 0003 uses DEFAULT now(), which can be later
+-- than this backdated 1.1.0 row on fresh installs. Keep the superseded
+-- version before 1.1.0 so current_policy_version() selects the accepted row.
+update public.policy_documents
+set effective_at = '2026-10-25T23:59:59Z'
+where kind = 'privacy'
+  and version = '1.0.0'
+  and effective_at >= '2026-10-26T00:00:00Z';

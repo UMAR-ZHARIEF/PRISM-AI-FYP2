@@ -300,7 +300,7 @@ PRISM-AI uses strict role-based authorization enforced both in the UI and via Po
 
 ## 🔑 Demo Credentials
 
-All seeded mock accounts share the temporary password: `Welcome123!`
+All seeded mock accounts share the temporary password: `<see password manager>`
 
 | Role | Name | Email | Permissions |
 |---|---|---|---|
