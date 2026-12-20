@@ -90,7 +90,9 @@ export default function Login() {
     if (error) {
       const friendly = /invalid login credentials/i.test(error.message)
         ? 'Invalid email or password'
-        : error.message;
+        : /^database error granting user$/i.test(error.message)
+          ? 'This account is deactivated. Ask the school administrator.'
+          : error.message;
       setErrorMessage(friendly);
       setSubmitting(false);
       return;
