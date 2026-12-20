@@ -1282,11 +1282,11 @@ def draw_face_result(frame, entry):
 
     # Draw label background (name above the box, same pattern as before)
     label = f"{name}" if name != UNKNOWN_LABEL else "Unknown"
-    label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.78, 2)[0]
+    label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 1.56, 2)[0]
     cv2.rectangle(frame, (x1, y1 - label_size[1] - 10),
                   (x1 + label_size[0] + 10, y1), color, -1)
     cv2.putText(frame, label, (x1 + 5, y1 - 5),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.78, (0, 0, 0), 2)
+                cv2.FONT_HERSHEY_SIMPLEX, 1.56, (0, 0, 0), 2)
 
     # Similarity score below box, with the emotion label next to it
     below = f"Sim: {score:.2f} | Det: {det_score:.2f}"
@@ -1299,8 +1299,8 @@ def draw_face_result(frame, entry):
         below += " | Head turned"
     elif entry.get("emotion_unsure"):
         below += " | Unsure"
-    cv2.putText(frame, below, (x1, y2 + 20),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+    cv2.putText(frame, below, (x1, y2 + 52),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.56, color, 2)
 
 
 def draw_hud(frame, fps, face_count, recognized_count, engaged_count,
@@ -1313,14 +1313,14 @@ def draw_hud(frame, fps, face_count, recognized_count, engaged_count,
     h, w = frame.shape[:2]
 
     # Header bar
-    cv2.rectangle(frame, (0, 0), (w, 40), COLORS["header_bg"], -1)
+    cv2.rectangle(frame, (0, 0), (w, 100), COLORS["header_bg"], -1)
 
     hud_text = (f"PRISM-AI | FPS: {fps:.1f} | "
                 f"Faces: {face_count} | "
                 f"Recognized: {recognized_count} | "
                 f"Engaged: {engaged_count}/{engaged_total}")
-    cv2.putText(frame, hud_text, (10, 28),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, COLORS["info"], 1)
+    cv2.putText(frame, hud_text, (10, 70),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.56, COLORS["info"], 2)
     # No key hints here: this frame is JPEG-encoded for the browser stream,
     # where the desktop-only 'q'/'d' keys do nothing. The console banner and
     # the debug window's waitKey loop still document/handle those keys.
