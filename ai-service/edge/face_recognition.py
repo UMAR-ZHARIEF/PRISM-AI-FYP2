@@ -1282,11 +1282,11 @@ def draw_face_result(frame, entry):
 
     # Draw label background (name above the box, same pattern as before)
     label = f"{name}" if name != UNKNOWN_LABEL else "Unknown"
-    label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)[0]
+    label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.78, 2)[0]
     cv2.rectangle(frame, (x1, y1 - label_size[1] - 10),
                   (x1 + label_size[0] + 10, y1), color, -1)
     cv2.putText(frame, label, (x1 + 5, y1 - 5),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
+                cv2.FONT_HERSHEY_SIMPLEX, 0.78, (0, 0, 0), 2)
 
     # Similarity score below box, with the emotion label next to it
     below = f"Sim: {score:.2f} | Det: {det_score:.2f}"

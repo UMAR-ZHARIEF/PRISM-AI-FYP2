@@ -1,0 +1,148 @@
+/* ============================================================
+   ADMIN EXPORTS PAGE
+   Globals (page-header, word, btn) live in index.css and are
+   used as-is. Every rule here is scoped with .adminexports-.
+   ============================================================ */
+
+.adminexports-page {
+  position: relative;
+  padding-bottom: 48px;
+}
+
+/* === HEADER ============================================== */
+.adminexports-page .page-subtitle {
+  font: 400 19px/1.5 var(--body);
+  color: var(--ink-soft);
+  margin-top: 9px;
+  max-width: 720px;
+}
+
+/* === CARD (rectangle, rounded corners, no clip-path) ====== */
+.adminexports-card {
+  background: var(--paper-light);
+  padding: 26px 30px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-paper);
+  margin-bottom: 26px;
+}
+
+.adminexports-card-title {
+  font-family: var(--display);
+  font-size: 30px;
+  font-weight: 900;
+  margin: 0 0 16px;
+  color: var(--ink);
+}
+
+/* === EXPORT ROWS ========================================= */
+.adminexports-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 0;
+  border-bottom: 2px dotted rgba(31, 26, 18, 0.22);
+}
+.adminexports-row:last-of-type { border-bottom: none; }
+
+.adminexports-row-text {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.adminexports-row-title {
+  font-family: var(--body);
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--ink);
+}
+
+.adminexports-row-desc {
+  font-family: var(--body);
+  font-size: 16px;
+  color: var(--ink-soft);
+  margin: 4px 0 0;
+}
+
+.adminexports-row-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.adminexports-btn { flex-shrink: 0; }
+
+/* === DATE INPUTS (feeling data row) ====================== */
+.adminexports-dates {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.adminexports-date-label {
+  font-family: var(--accent);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.adminexports-date-input {
+  padding: 7px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background: var(--paper-light);
+  font-family: var(--mono);
+  font-size: 15px;
+  color: var(--ink);
+}
+.adminexports-date-input:focus { background: var(--yellow); }
+
+/* === WARNING (faces row) ================================= */
+.adminexports-warning {
+  font-family: var(--body);
+  font-weight: 700;
+  color: var(--red);
+  margin: 6px 0 0;
+}
+
+/* === ERROR LINE ========================================== */
+.adminexports-error {
+  font-family: var(--body);
+  font-weight: 700;
+  color: var(--red);
+  margin: 14px 0 0;
+}
+
+/* === SENDING STATUS LIGHT (CSS only, no image) =========== */
+.adminexports-light-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--body);
+  font-size: 17px;
+  color: var(--ink);
+  margin: 0;
+}
+
+.adminexports-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 2px solid rgba(31, 26, 18, 0.25);
+}
+.adminexports-dot.is-green  { background: var(--green); }
+.adminexports-dot.is-yellow { background: var(--yellow); }
+.adminexports-dot.is-red    { background: var(--red); }
+
+/* === NARROW SCREENS ====================================== */
+@media (max-width: 640px) {
+  .adminexports-card { padding: 20px 16px; }
+  .adminexports-page .page-subtitle { font-size: 17px; }
+  .adminexports-row-actions { align-items: stretch; width: 100%; }
+  .adminexports-btn { width: 100%; justify-content: center; }
+}

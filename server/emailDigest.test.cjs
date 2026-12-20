@@ -7,7 +7,7 @@ const ed = require('./email-digest');
 // and the day-sent update, from('attendance_records') for the absence
 // query, and auth.admin.listUsers for the parent id->email map. Every
 // chain is a thenable so `await` resolves straight into the canned result.
-function makeFakeClient({ records }) {
+function makeFakeClient({ records, holidays = [], holidaysError = null }) {
   return {
     from(table) {
       const builder = {
@@ -20,9 +20,10 @@ function makeFakeClient({ records }) {
           return Promise.resolve({ data: { absence_email_last_sent: '2026-01-01' }, error: null });
         },
         then(resolve, reject) {
-          const result = table === 'attendance_records'
-            ? { data: records, error: null }
-            : { data: null, error: null }; // app_settings update (markDaySent)
+          let result;
+          if (table === 'attendance_records') result = { data: records, error: null };
+          else if (table === 'school_holidays') result = { data: holidays, error: holidaysError }; // package A4 gate
+          else result = { data: null, error: null }; // app_settings update (markDaySent)
           return Promise.resolve(result).then(resolve, reject);
         },
       };
@@ -144,4 +145,57 @@ test('Brevo answers ok:false: failure lands in perEmail as Brevo HTTP <status>',
   assert.equal(result.perEmail[0].to, 'parent@example.com');
   assert.equal(result.perEmail[0].ok, false);
   assert.equal(result.perEmail[0].error, 'Brevo HTTP 401');
+});
+
+// ── Non-school-day rule (package A4, migration 0022) ────────────────────────
+test('isNonSchoolDay: a Saturday is a non-school day, holidays array or not', () => {
+  assert.equal(ed.isNonSchoolDay('2026-08-15', []), true);
+  assert.equal(ed.isNonSchoolDay('2026-08-15', ['2026-08-15']), true);
+});
+
+test('isNonSchoolDay: a Sunday is a non-school day', () => {
+  assert.equal(ed.isNonSchoolDay('2026-08-16', []), true);
+});
+
+test('isNonSchoolDay: a weekday listed as a holiday is a non-school day', () => {
+  assert.equal(ed.isNonSchoolDay('2026-08-17', ['2026-08-17']), true);
+});
+
+test('isNonSchoolDay: a normal Monday not in the (empty or other) array is a school day', () => {
+  assert.equal(ed.isNonSchoolDay('2026-08-17', []), false);
+  assert.equal(ed.isNonSchoolDay('2026-08-17', ['2026-09-01']), false);
+});
+
+test('runAbsenceDigest on a holiday: no email composed, the day is marked sent', async (t) => {
+  mockDay(t);
+  setEnv(t, {});
+  const calls = stubFetch(t, () => ({ ok: true, status: 201 }));
+  // The mocked "today" (localDateStr of the ticked clock) is a weekday, so
+  // listing it as a holiday exercises the array branch deterministically.
+  const now = new Date();
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  ed.init(makeFakeClient({ records: makeRecords(), holidays: [{ holiday_date: day }] }));
+
+  const result = await ed.runAbsenceDigest({ force: true });
+
+  assert.equal(result.sent, 0);
+  assert.equal(result.reason, 'non-school-day');
+  assert.equal(result.markerUpdated, true);
+  assert.equal(result.dryRun, undefined, 'no email was composed');
+  assert.equal(calls.length, 0, 'no send attempt was made');
+});
+
+test('runAbsenceDigest with a failing holiday read: the email logic runs as before', async (t) => {
+  mockDay(t);
+  setEnv(t, {});
+  ed.init(makeFakeClient({
+    records: makeRecords(),
+    holidaysError: { message: 'relation "school_holidays" does not exist' },
+  }));
+
+  const result = await ed.runAbsenceDigest({ force: true });
+
+  assert.equal(result.mode, 'dry');
+  assert.equal(result.perEmail.length, 1);
+  assert.equal(result.markerUpdated, true);
 });

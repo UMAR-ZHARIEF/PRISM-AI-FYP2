@@ -1,0 +1,115 @@
+/* ============================================================
+   ADMIN CONSENTS PAGE
+   Globals (page-header, word, btn) live in index.css and are
+   used as-is. Every rule here is scoped with .adminconsents-.
+   ============================================================ */
+
+.adminconsents-page {
+  position: relative;
+  padding-bottom: 48px;
+}
+
+/* === HEADER ============================================== */
+.adminconsents-page .page-subtitle {
+  font: 400 19px/1.5 var(--body);
+  color: var(--ink-soft);
+  margin-top: 9px;
+  max-width: 720px;
+}
+
+/* === ACCENT NOTE (the withdrawal warning) ================= */
+.adminconsents-note {
+  font-family: var(--accent);
+  font-size: 21px;
+  line-height: 1.35;
+  color: var(--ink-soft);
+  margin: 0 0 26px;
+  max-width: 720px;
+}
+
+/* === STATUS AND ERROR LINES =============================== */
+.adminconsents-status {
+  font-family: var(--body);
+  font-size: 16px;
+  color: var(--ink-faint);
+  margin: 0 0 26px;
+}
+
+.adminconsents-error {
+  font-family: var(--body);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--red);
+  margin: 0 0 26px;
+}
+
+/* === CARD (rectangle, rounded corners, no clip-path) ====== */
+.adminconsents-card {
+  background: var(--paper-light);
+  padding: 26px 30px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-paper);
+  margin-bottom: 26px;
+}
+
+.adminconsents-card-title {
+  font-family: var(--display);
+  font-size: 30px;
+  font-weight: 900;
+  margin: 0 0 16px;
+  color: var(--ink);
+}
+
+.adminconsents-empty {
+  font-family: var(--body);
+  font-size: 16px;
+  color: var(--ink-faint);
+  margin: 0;
+}
+
+/* === TABLES =============================================== */
+.adminconsents-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.adminconsents-table th {
+  text-align: left;
+  font-family: var(--body);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-faint);
+  padding: 8px 14px;
+  border-bottom: 2px solid var(--ink);
+}
+
+.adminconsents-table td {
+  font-family: var(--body);
+  font-size: 16px;
+  color: var(--ink);
+  padding: 10px 14px;
+  border-bottom: 2px dotted rgba(31, 26, 18, 0.22);
+  vertical-align: top;
+}
+
+.adminconsents-table tr:last-child td {
+  border-bottom: none;
+}
+
+.adminconsents-pupil {
+  display: block;
+  font-weight: 700;
+}
+
+.adminconsents-class {
+  display: block;
+  font-size: 14px;
+  color: var(--ink-faint);
+}
+
+/* Phone numbers are data: the mono token from RULES. */
+.adminconsents-phone {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}

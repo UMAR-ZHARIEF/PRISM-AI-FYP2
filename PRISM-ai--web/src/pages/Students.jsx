@@ -86,6 +86,10 @@ export default function Students() {
   const [studentToDelete, setStudentToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Unlink-parent confirmation state (edit form's linked-parent list)
+  const [parentToUnlink, setParentToUnlink] = useState(null);
+  const [unlinking, setUnlinking] = useState(false);
+
   // Real class sections for teacher scoping
   const { classSections: allMySections } = useClassSections();
   const teacherClassSections = useMemo(() => {
@@ -603,6 +607,50 @@ export default function Students() {
     setStudentToDelete(null);
   };
 
+  // Unlink a parent from the student being edited. The route is the admin
+  // DELETE /api/admin/students/:studentId/parents/:parentId; on success the
+  // row leaves the page-level parent map at once and refresh() lets the
+  // batched parent-contacts effect confirm from the database.
+  const handleCancelUnlink = () => {
+    if (unlinking) return;
+    setParentToUnlink(null);
+  };
+
+  const handleConfirmUnlink = async () => {
+    if (!parentToUnlink || !editingStudentId) return;
+    if (!session?.access_token) {
+      toast('Your session expired. Sign in again before saving.', 'error');
+      return;
+    }
+    setUnlinking(true);
+    try {
+      const response = await fetch(`/api/admin/students/${encodeURIComponent(editingStudentId)}/parents/${encodeURIComponent(parentToUnlink.id)}`, {
+        method: 'DELETE',
+        headers: getAdminHeaders(),
+      });
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({}));
+        toast(detail.error || `Could not unlink the parent. Request failed (${response.status})`, 'error');
+        setUnlinking(false);
+        setParentToUnlink(null);
+        return;
+      }
+      setParentsByStudent(previous => {
+        const next = new Map(previous);
+        next.set(editingStudentId, (next.get(editingStudentId) || []).filter(link => link.id !== parentToUnlink.id));
+        return next;
+      });
+      toast(`Unlinked ${parentToUnlink.name || 'parent'} from ${formName.trim()}`, 'success');
+      setUnlinking(false);
+      setParentToUnlink(null);
+      refresh();
+    } catch (err) {
+      console.error('Students: parent unlink failed', err);
+      toast('Something went wrong. Please try again.', 'error');
+      setUnlinking(false);
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!studentToDelete) return;
     setDeleting(true);
@@ -1037,9 +1085,21 @@ export default function Students() {
                   <strong>Linked parent{links.length === 1 ? '' : 's'}</strong>
                   <div className="student-parent-current-list">
                     {links.map(parent => (
-                      <span key={parent.id}>
-                        <strong>{parent.name || 'Parent'}</strong>
-                        <small>{parent.relationship}{parent.isPrimary ? ' · Primary contact' : ''}{parent.phone ? ` · ${parent.phone}` : ''}</small>
+                      <span key={parent.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                        <span style={{ display: 'grid', gap: '2px', minWidth: 0 }}>
+                          <strong>{parent.name || 'Parent'}</strong>
+                          <small>{parent.relationship}{parent.isPrimary ? ' · Primary contact' : ''}{parent.phone ? ` · ${parent.phone}` : ''}</small>
+                        </span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => setParentToUnlink(parent)}
+                            disabled={unlinking}
+                          >
+                            Unlink
+                          </button>
+                        )}
                       </span>
                     ))}
                   </div>
@@ -1196,6 +1256,29 @@ export default function Students() {
               <button className="btn btn-outline" onClick={handleCancelDelete} disabled={deleting}>Cancel</button>
               <button className="btn btn-danger" onClick={handleConfirmDelete} disabled={deleting}>
                 {deleting ? 'Deleting...' : 'Delete Student'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* UNLINK PARENT CONFIRMATION: opened from the edit form's
+          linked-parent list. Rendered after the student modal in the DOM so
+          the confirm overlay paints above it. */}
+      {parentToUnlink && (
+        <div className="modal-overlay" onClick={handleCancelUnlink}>
+          <div className="modal student-delete-modal" onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>Unlink parent?</h2>
+              <button className="modal-close-btn" onClick={handleCancelUnlink} disabled={unlinking}><X size={20} /></button>
+            </div>
+            <p className="student-delete-message">
+              Unlink <strong>{parentToUnlink.name || 'this parent'}</strong> from <strong>{formName.trim() || 'this student'}</strong>?
+            </p>
+            <div className="modal-footer">
+              <button className="btn btn-outline" onClick={handleCancelUnlink} disabled={unlinking}>Cancel</button>
+              <button className="btn btn-danger" onClick={handleConfirmUnlink} disabled={unlinking}>
+                {unlinking ? 'Unlinking...' : 'Unlink'}
               </button>
             </div>
           </div>

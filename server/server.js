@@ -1859,6 +1859,37 @@ app.post('/api/admin/students/:studentId/parents', requireAdmin, async (req, res
   }
 });
 
+// DELETE /api/admin/students/:studentId/parents/:parentId: remove one
+// parent_students link. 404 with 'Link not found' when the pair had no row.
+app.delete('/api/admin/students/:studentId/parents/:parentId', requireAdmin, async (req, res) => {
+  const studentId = req.params.studentId;
+  const parentId = req.params.parentId;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!UUID_RE.test(studentId) || !UUID_RE.test(parentId)) {
+    return res.status(400).json({ error: 'Valid student and parent IDs are required' });
+  }
+  try {
+    const { data: deleted, error: deleteError } = await supabase
+      .from('parent_students')
+      .delete()
+      .eq('student_id', studentId)
+      .eq('parent_id', parentId)
+      .select('parent_id');
+    if (deleteError) {
+      console.error('[admin/students parent unlink] failed:', deleteError);
+      return res.status(500).json({ error: 'Could not unlink the parent account' });
+    }
+    if (!deleted || deleted.length === 0) {
+      return res.status(404).json({ error: 'Link not found' });
+    }
+    logAudit(req.actor.id, 'parent.unlink', studentId, { parent_id: parentId });
+    return res.json({ success: true, parent_id: parentId, student_id: studentId });
+  } catch (error) {
+    console.error('[admin/students parent unlink] failed:', error);
+    return res.status(500).json({ error: 'Could not unlink the parent account' });
+  }
+});
+
 // POST /api/admin/users — create a new user directly (defect S1).
 // Body: { email, full_name, role, phone?, password? }
 // The old inviteUserByEmail flow failed for every address because no SMTP is
@@ -2075,6 +2106,205 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
   }
 });
 
+// POST /api/admin/users/:id/password: set a new password for any account,
+// including the admin's own. Body: { password? }. When the body has no
+// password, a strong random one is generated the same way as user creation
+// and returned once (temporary_password) so the admin can hand it over.
+// The password is never logged server-side.
+app.post('/api/admin/users/:id/password', requireAdmin, async (req, res) => {
+  const targetId = req.params.id;
+  const { password } = req.body || {};
+
+  // Same rule as user creation: Supabase's default minimum is 6 characters.
+  if (password != null && (typeof password !== 'string' || password.length < 6)) {
+    return res.status(400).json({ error: 'password must be a string of at least 6 characters' });
+  }
+
+  const newPassword = password || crypto.randomBytes(18).toString('base64url');
+
+  try {
+    const { data: updated, error: updateErr } = await supabase.auth.admin.updateUserById(
+      targetId,
+      { password: newPassword }
+    );
+    if (updateErr) {
+      const msg = (updateErr.message || '').toLowerCase();
+      if (msg.includes('not found') || updateErr.status === 404) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+      console.error('[admin/users password] failed:', updateErr);
+      return res.status(500).json({ error: updateErr.message || 'Password reset failed' });
+    }
+
+    // Role for the audit entry comes from the profile row; the auth user's
+    // metadata is the fallback. Audit failure is fire-and-forget (logAudit).
+    const { data: profileRow } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', targetId)
+      .maybeSingle();
+    const role = profileRow?.role || updated?.user?.user_metadata?.role || null;
+
+    res.json({ temporary_password: newPassword });
+    logAudit(req.actor.id, 'user.password_reset', targetId, { role });
+  } catch (e) {
+    console.error('[admin/users password] unexpected error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// PATCH /api/admin/users/:id/status: deactivate or reactivate a user
+// (leaver flow, decision 2026-12-20). Body: { is_active, reassign?, force? }.
+// Deactivation keeps every record: attendance, feelings, notes, links.
+// Before is_active flips to false, each class whose homeroom teacher is the
+// leaver gets its replacement from the reassign map ({ classId: newTeacherId
+// or null }; null clears it). With force true and no reassign map the classes
+// are simply cleared. Without either, a teacher who still has a class is
+// answered 409 so the screen can ask for the replacements first. A new
+// homeroom teacher must be an active teacher.
+app.patch('/api/admin/users/:id/status', requireAdmin, async (req, res) => {
+  const targetId = req.params.id;
+  const { is_active, reassign, force } = req.body || {};
+
+  if (typeof is_active !== 'boolean') {
+    return res.status(400).json({ error: 'is_active must be a boolean' });
+  }
+  if (
+    reassign !== undefined &&
+    (reassign === null || typeof reassign !== 'object' || Array.isArray(reassign))
+  ) {
+    return res.status(400).json({ error: 'reassign must be an object of classId -> new teacher id or null' });
+  }
+  if (!is_active && targetId === req.actor.id) {
+    return res.status(400).json({ error: "You can't deactivate your own account" });
+  }
+
+  try {
+    const { data: target, error: targetErr } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('id', targetId)
+      .maybeSingle();
+    if (targetErr) return res.status(500).json({ error: targetErr.message });
+    if (!target) return res.status(404).json({ error: 'User not found' });
+
+    // Every class the user is currently the homeroom teacher of (a school has
+    // far fewer than 1000 classes, so one plain fetch is enough).
+    const { data: teacherClasses, error: classesErr } = await supabase
+      .from('class_sections')
+      .select('id, name, year_num')
+      .eq('homeroom_teacher_id', targetId)
+      .order('year_num')
+      .order('name');
+    if (classesErr) return res.status(500).json({ error: classesErr.message });
+
+    if (!is_active && (teacherClasses || []).length > 0 && !reassign && !force) {
+      return res.status(409).json({
+        error: 'This teacher still has a class',
+        classes: (teacherClasses || []).map(c => ({ id: c.id, name: c.name, year_num: c.year_num })),
+      });
+    }
+
+    // A reassign map must cover every class of the leaver: with an empty or
+    // partial map the uncovered classes would keep the leaver as homeroom
+    // teacher after deactivation. force true skips this check.
+    if (!is_active && reassign && !force) {
+      const uncovered = (teacherClasses || []).filter(c => !Object.prototype.hasOwnProperty.call(reassign, c.id));
+      if (uncovered.length > 0) {
+        return res.status(409).json({
+          error: 'This teacher still has a class',
+          classes: (teacherClasses || []).map(c => ({ id: c.id, name: c.name, year_num: c.year_num })),
+        });
+      }
+    }
+
+    // Reassignments go first: a class is never left with the leaver as its
+    // homeroom teacher once is_active has been flipped.
+    if (!is_active && reassign) {
+      for (const cls of teacherClasses || []) {
+        if (!Object.prototype.hasOwnProperty.call(reassign, cls.id)) continue;
+        const newTeacherId = reassign[cls.id];
+        if (newTeacherId === null) {
+          const { error: clearErr } = await supabase
+            .from('class_sections')
+            .update({ homeroom_teacher_id: null })
+            .eq('id', cls.id);
+          if (clearErr) return res.status(500).json({ error: clearErr.message });
+        } else {
+          if (typeof newTeacherId !== 'string') {
+            return res.status(400).json({ error: 'reassign values must be a teacher id or null' });
+          }
+          // The replacement must be an active teacher.
+          const { data: replacement, error: repErr } = await supabase
+            .from('profiles')
+            .select('id, role, is_active')
+            .eq('id', newTeacherId)
+            .maybeSingle();
+          if (repErr) return res.status(500).json({ error: repErr.message });
+          if (!replacement || replacement.role !== 'teacher' || replacement.is_active !== true) {
+            return res.status(400).json({ error: 'New homeroom teacher must be an active teacher' });
+          }
+          const { error: setErr } = await supabase
+            .from('class_sections')
+            .update({ homeroom_teacher_id: newTeacherId })
+            .eq('id', cls.id);
+          if (setErr) return res.status(500).json({ error: setErr.message });
+        }
+      }
+    }
+
+    // force true with no reassign map: clear the leaver from every class.
+    if (!is_active && !reassign && force === true && (teacherClasses || []).length > 0) {
+      const { error: clearErr } = await supabase
+        .from('class_sections')
+        .update({ homeroom_teacher_id: null })
+        .eq('homeroom_teacher_id', targetId);
+      if (clearErr) return res.status(500).json({ error: clearErr.message });
+    }
+
+    const { data: updated, error: upErr } = await supabase
+      .from('profiles')
+      .update({ is_active })
+      .eq('id', targetId)
+      .select('id, is_active')
+      .maybeSingle();
+    if (upErr) return res.status(500).json({ error: upErr.message });
+    if (!updated) return res.status(404).json({ error: 'User not found' });
+
+    res.json({ id: updated.id, is_active: updated.is_active });
+    logAudit(req.actor.id, is_active ? 'user.reactivate' : 'user.deactivate', targetId, {
+      classes: (teacherClasses || []).map(c => ({ id: c.id, name: c.name, year_num: c.year_num })),
+    });
+  } catch (e) {
+    console.error('[admin/users status] unexpected error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /api/admin/users/:id/signout: end a leaver's open session right after
+// a deactivation. Body: { access_token? }. The screen of a signed-in admin
+// cannot know another user's token, so when it is absent the call is skipped
+// ({ signed_out: false }): the session then ends when its token expires or at
+// the next blocked sign-in (the 0024 trigger).
+app.post('/api/admin/users/:id/signout', requireAdmin, async (req, res) => {
+  const { access_token } = req.body || {};
+  if (!access_token || typeof access_token !== 'string') {
+    return res.json({ signed_out: false });
+  }
+
+  try {
+    const { error } = await supabase.auth.admin.signOut(access_token);
+    if (error) {
+      console.error('[admin/users signout] failed:', error);
+      return res.status(500).json({ error: error.message || 'Sign out failed' });
+    }
+    res.json({ signed_out: true });
+  } catch (e) {
+    console.error('[admin/users signout] unexpected error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // DELETE /api/admin/users/:id — remove an auth user (profile cascades).
 app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
   const targetId = req.params.id;
@@ -2107,11 +2337,25 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
 app.get('/api/admin/users/list', requireAdmin, async (req, res) => {
   try {
     // 1. Fetch all profiles
-    const { data: profiles, error: pErr } = await selectAllRows(() => supabase
+    let { data: profiles, error: pErr } = await selectAllRows(() => supabase
       .from('profiles')
-      .select('id, role, full_name, phone, avatar_url, created_at, updated_at')
+      .select('id, role, full_name, phone, avatar_url, is_active, created_at, updated_at')
       .order('id'));
-    if (pErr) return res.status(500).json({ error: pErr.message });
+    if (pErr) {
+      // Migration 0024 may not be applied: without the is_active column the
+      // select above fails. Retry the same select without is_active and
+      // treat every profile as active. Any other error is fatal as before.
+      const msg = pErr.message || '';
+      if (!(/does not exist/i.test(msg) && /is_active/i.test(msg))) {
+        return res.status(500).json({ error: pErr.message });
+      }
+      const retry = await selectAllRows(() => supabase
+        .from('profiles')
+        .select('id, role, full_name, phone, avatar_url, created_at, updated_at')
+        .order('id'));
+      if (retry.error) return res.status(500).json({ error: retry.error.message });
+      profiles = retry.data.map(p => ({ ...p, is_active: true }));
+    }
 
     // 2. Page through auth.users via admin API to build an id→email map
     const emailById = new Map();
@@ -2126,10 +2370,41 @@ app.get('/api/admin/users/list', requireAdmin, async (req, res) => {
       if (page > 50) break; // safety: 50,000 users max
     }
 
-    // 3. Merge
+    // 3. Children per parent (parent role only): one batched join from
+    // parent_students to students and the student's class_section. Display
+    // data only, so a lookup failure degrades to an empty list rather than
+    // failing the whole user table.
+    const parentIds = (profiles || []).filter(p => p.role === 'parent').map(p => p.id);
+    const childrenByParent = new Map();
+    if (parentIds.length > 0) {
+      const { data: links, error: linksErr } = await selectAllRows(() => supabase
+        .from('parent_students')
+        .select('parent_id, student:students(id, full_name, year_num, class_section:class_sections(name))')
+        .in('parent_id', parentIds)
+        .order('parent_id')
+        .order('student_id'));
+      if (linksErr) {
+        console.error('[admin/users/list] children lookup failed:', linksErr.message);
+      } else {
+        for (const link of links || []) {
+          const student = link.student;
+          if (!student) continue;
+          if (!childrenByParent.has(link.parent_id)) childrenByParent.set(link.parent_id, []);
+          childrenByParent.get(link.parent_id).push({
+            id: student.id,
+            full_name: student.full_name,
+            year: student.year_num,
+            class_name: student.class_section?.name || null,
+          });
+        }
+      }
+    }
+
+    // 4. Merge
     const merged = (profiles || []).map(p => ({
       ...p,
       email: emailById.get(p.id) || null,
+      ...(p.role === 'parent' ? { children: childrenByParent.get(p.id) || [] } : {}),
     }));
     res.json(merged);
   } catch (e) {
@@ -2156,6 +2431,789 @@ app.post('/api/digest/run', requireAdmin, async (req, res) => {
 });
 // Email mode for the admin panel (fix run 2026-12-06): "smtp" when the app password is set, "dry" otherwise.
 // It reports the mode only; no value, address or password ever leaves the server.
+// ── School holidays (migration 0022, package A4) ──────────────────────────
+// Dates on which school is closed: the absence email digest skips them and
+// the School Calendar page maintains the list. Staff read, admin write
+// (the table's RLS policies mirror this split).
+
+// GET /api/school/holidays?from=YYYY-MM-DD&to=YYYY-MM-DD: the holiday list
+// ordered by date, with optional inclusive date filters.
+app.get('/api/school/holidays', requireStaff, async (req, res) => {
+  try {
+    let query = supabase
+      .from('school_holidays')
+      .select('id, holiday_date, name')
+      .order('holiday_date', { ascending: true });
+    if (req.query.from) query = query.gte('holiday_date', req.query.from);
+    if (req.query.to) query = query.lte('holiday_date', req.query.to);
+    const { data, error } = await query;
+    if (error) throw error;
+    res.json(data || []);
+  } catch (e) {
+    console.error('[school/holidays] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /api/admin/holidays { holiday_date, name }: add one holiday. Past
+// dates are allowed (the page lists them under "Past dates").
+app.post('/api/admin/holidays', requireAdmin, async (req, res) => {
+  try {
+    const holidayDate = typeof req.body?.holiday_date === 'string' ? req.body.holiday_date.trim() : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!isValidDateStr(holidayDate)) {
+      return res.status(400).json({ error: 'date must be a real date in YYYY-MM-DD form' });
+    }
+    if (name.length < 1 || name.length > 120) {
+      return res.status(400).json({ error: 'Name must be 1 to 120 characters' });
+    }
+    const { data, error } = await supabase
+      .from('school_holidays')
+      .insert({ holiday_date: holidayDate, name })
+      .select('id, holiday_date, name')
+      .single();
+    if (error) {
+      if (error.code === '23505' || (error.message || '').includes('duplicate key')) {
+        return res.status(409).json({ error: 'That date is already a holiday' });
+      }
+      console.error('[admin/holidays] insert failed:', error);
+      return res.status(500).json({ error: 'Server error' });
+    }
+    res.status(201).json(data);
+    logAudit(req.actor.id, 'holiday.add', data.id, { holiday_date: holidayDate });
+  } catch (e) {
+    console.error('[admin/holidays] unexpected error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// DELETE /api/admin/holidays/:id: remove one holiday.
+app.delete('/api/admin/holidays/:id', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('school_holidays')
+      .delete()
+      .eq('id', req.params.id)
+      .select('id, holiday_date, name');
+    if (error) {
+      console.error('[admin/holidays] delete failed:', error);
+      return res.status(500).json({ error: 'Server error' });
+    }
+    if (!data || data.length === 0) return res.status(404).json({ error: 'Holiday not found' });
+    res.json({ success: true });
+    logAudit(req.actor.id, 'holiday.remove', data[0].id, { holiday_date: data[0].holiday_date });
+  } catch (e) {
+    console.error('[admin/holidays] unexpected error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ── School Setup (admin) ─────────────────────────────────────────────────
+// Payload for the School Setup page: years, class sections with homeroom
+// teacher names, subjects and the subject_teachers rows. subject_teachers
+// is keyed per YEAR (subject_id + teacher_id + year_num, migration 0001),
+// so the rows carry year_num and no class id: a pupil's class is seen by
+// every subject teacher of that class's year (teacher_class_ids, migration 0006).
+app.get('/api/admin/school-setup', requireAdmin, async (req, res) => {
+  try {
+    const { data: years, error: yearsErr } = await supabase
+      .from('years')
+      .select('year_num, label')
+      .order('year_num');
+    if (yearsErr) return res.status(500).json({ error: yearsErr.message });
+
+    const { data: sections, error: sectionsErr } = await supabase
+      .from('class_sections')
+      .select('id, year_num, name, homeroom_teacher_id, years(label), profiles(full_name)')
+      .order('year_num')
+      .order('name');
+    if (sectionsErr) return res.status(500).json({ error: sectionsErr.message });
+
+    const { data: subjects, error: subjectsErr } = await supabase
+      .from('subjects')
+      .select('id, name')
+      .order('id');
+    if (subjectsErr) return res.status(500).json({ error: subjectsErr.message });
+
+    const { data: subjectTeachers, error: stErr } = await supabase
+      .from('subject_teachers')
+      .select('subject_id, teacher_id, year_num')
+      .order('year_num')
+      .order('subject_id');
+    if (stErr) return res.status(500).json({ error: stErr.message });
+
+    res.json({
+      years: (years || []).map((y) => ({ id: y.year_num, name: y.label })),
+      classes: (sections || []).map((c) => ({
+        id: c.id,
+        year_id: c.year_num,
+        year_name: c.years?.label ?? null,
+        class_name: c.name,
+        homeroom_teacher_id: c.homeroom_teacher_id,
+        homeroom_teacher_name: c.profiles?.full_name ?? null,
+      })),
+      subjects: subjects || [],
+      subject_teachers: subjectTeachers || [],
+    });
+  } catch (e) {
+    console.error('[admin/school-setup] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// PATCH /api/admin/classes/:classId: set or clear one class's homeroom
+// teacher. Body { homeroom_teacher_id, force }: the id is a profiles id or
+// null to clear. When the class already has a DIFFERENT homeroom teacher
+// and force is not true, answer 409 with the current teacher so the page
+// can confirm the replacement before re-sending with force true.
+app.patch('/api/admin/classes/:classId', requireAdmin, async (req, res) => {
+  const { homeroom_teacher_id, force } = req.body || {};
+  if (homeroom_teacher_id !== null && typeof homeroom_teacher_id !== 'string') {
+    return res.status(400).json({ error: 'homeroom_teacher_id must be a user id or null' });
+  }
+
+  try {
+    const { data: section, error: sectionErr } = await supabase
+      .from('class_sections')
+      .select('id, homeroom_teacher_id, profiles(full_name)')
+      .eq('id', req.params.classId)
+      .single();
+    if (sectionErr || !section) return res.status(404).json({ error: 'Class not found' });
+
+    if (
+      section.homeroom_teacher_id &&
+      section.homeroom_teacher_id !== homeroom_teacher_id &&
+      !force
+    ) {
+      return res.status(409).json({
+        error: 'This class already has a homeroom teacher',
+        current: {
+          id: section.homeroom_teacher_id,
+          full_name: section.profiles?.full_name ?? null,
+        },
+      });
+    }
+
+    const { data: updated, error: updateErr } = await supabase
+      .from('class_sections')
+      .update({ homeroom_teacher_id: homeroom_teacher_id || null })
+      .eq('id', req.params.classId)
+      .select('id, year_num, name, color, homeroom_teacher_id, profiles(full_name)')
+      .single();
+    if (updateErr) return res.status(500).json({ error: updateErr.message });
+
+    logAudit(req.actor.id, 'class.homeroom_update', updated.id, {
+      class_name: updated.name,
+      year_num: updated.year_num,
+      homeroom_teacher_id: updated.homeroom_teacher_id,
+    });
+
+    res.json({
+      id: updated.id,
+      year_num: updated.year_num,
+      name: updated.name,
+      color: updated.color,
+      homeroom_teacher_id: updated.homeroom_teacher_id,
+      homeroom_teacher_name: updated.profiles?.full_name ?? null,
+    });
+  } catch (e) {
+    console.error('[admin/classes/:classId] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// POST /api/admin/years/:yearNum/subjects: add one subject teacher to a
+// year. Body { subject_id, teacher_id } inserts the (subject_id,
+// teacher_id, year_num) row, which is subject_teachers' real primary key;
+// a pair that already exists answers 200 { exists: true } instead of
+// failing on the insert.
+app.post('/api/admin/years/:yearNum/subjects', requireAdmin, async (req, res) => {
+  const { subject_id, teacher_id } = req.body || {};
+  const yearNum = Number(req.params.yearNum);
+  if (!Number.isInteger(yearNum)) {
+    return res.status(400).json({ error: 'yearNum must be an integer' });
+  }
+  if (!Number.isInteger(subject_id)) {
+    return res.status(400).json({ error: 'subject_id must be an integer' });
+  }
+  if (typeof teacher_id !== 'string' || !teacher_id) {
+    return res.status(400).json({ error: 'teacher_id is required' });
+  }
+
+  try {
+    const { data: year, error: yearErr } = await supabase
+      .from('years')
+      .select('year_num')
+      .eq('year_num', yearNum)
+      .single();
+    if (yearErr || !year) return res.status(404).json({ error: 'Year not found' });
+
+    const { data: existing, error: existingErr } = await supabase
+      .from('subject_teachers')
+      .select('subject_id, teacher_id, year_num')
+      .eq('year_num', yearNum)
+      .eq('subject_id', subject_id)
+      .eq('teacher_id', teacher_id)
+      .maybeSingle();
+    if (existingErr) return res.status(500).json({ error: existingErr.message });
+    if (existing) return res.status(200).json({ exists: true });
+
+    const { data: inserted, error: insertErr } = await supabase
+      .from('subject_teachers')
+      .insert({ subject_id, teacher_id, year_num: yearNum })
+      .select('subject_id, teacher_id, year_num')
+      .single();
+    if (insertErr) return res.status(500).json({ error: insertErr.message });
+
+    logAudit(req.actor.id, 'subject_teacher.add', null, {
+      year_num: yearNum,
+      subject_id,
+      teacher_id,
+    });
+
+    res.status(201).json(inserted);
+  } catch (e) {
+    console.error('[admin/years/:yearNum/subjects] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// DELETE /api/admin/years/:yearNum/subjects/:subjectId/:teacherId: remove
+// exactly one subject_teachers row (the year, the subject and that teacher).
+// 404 when nothing was deleted.
+app.delete('/api/admin/years/:yearNum/subjects/:subjectId/:teacherId', requireAdmin, async (req, res) => {
+  const yearNum = Number(req.params.yearNum);
+  const subjectId = Number(req.params.subjectId);
+  if (!Number.isInteger(yearNum) || !Number.isInteger(subjectId)) {
+    return res.status(400).json({ error: 'yearNum and subjectId must be integers' });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('subject_teachers')
+      .delete()
+      .eq('year_num', yearNum)
+      .eq('subject_id', subjectId)
+      .eq('teacher_id', req.params.teacherId)
+      .select('subject_id, teacher_id, year_num');
+    if (error) return res.status(500).json({ error: error.message });
+    if (!data || data.length === 0) {
+      return res.status(404).json({ error: 'Subject teacher not found' });
+    }
+
+    logAudit(req.actor.id, 'subject_teacher.remove', null, {
+      year_num: yearNum,
+      subject_id: subjectId,
+      teacher_id: req.params.teacherId,
+    });
+
+    res.json(data[0]);
+  } catch (e) {
+    console.error('[admin/years/:yearNum/subjects] delete failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ── Admin exports (queue item 23) ───────────────────────────────────────────
+// Full-data downloads for the admin. Every route is requireAdmin, writes one
+// fire-and-forget audit row ('export.run', what was exported and how many
+// rows) and streams a file. CSV cells are always quoted with inner quotes
+// doubled, and the body starts with a UTF-8 BOM so Excel opens Malay names
+// as UTF-8 instead of mojibake.
+
+// One CSV cell: wrap in double quotes and double any quote inside it. Empty
+// cells still get their quotes, so Excel never guesses a column type.
+function csvCell(value) {
+  if (value === null || value === undefined) return '""';
+  return `"${String(value).replace(/"/g, '""')}"`;
+}
+
+// Header row, then one row per record, CRLF line endings, BOM first.
+function csvBody(header, rows) {
+  const lines = [header.map(csvCell).join(',')];
+  for (const row of rows) lines.push(row.map(csvCell).join(','));
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+// GET /api/admin/export/students.csv: every pupil: id, student number, full
+// name, gender, date of birth, year, class, parent name, parent phone and
+// created_at (columns read from migration 0001). A pupil with several linked
+// parents keeps one: the primary link wins, then the lowest parent id so the
+// same parent is always exported for namesake-free repeats.
+app.get('/api/admin/export/students.csv', requireAdmin, async (req, res) => {
+  try {
+    const { data: students, error } = await selectAllRows(() => supabase
+      .from('students')
+      .select('id, student_number, full_name, dob, gender, year_num, class_section:class_sections(name), created_at')
+      .order('full_name')
+      .order('id'));
+    if (error) return res.status(500).json({ error: error.message });
+
+    // student_id -> { full_name, phone } of the first parent link per pupil.
+    const { data: links, error: linkErr } = await selectAllRows(() => supabase
+      .from('parent_students')
+      .select('student_id, is_primary, parent:profiles(full_name, phone)')
+      .order('student_id')
+      .order('is_primary', { ascending: false })
+      .order('parent_id'));
+    if (linkErr) return res.status(500).json({ error: linkErr.message });
+    const parentByStudent = new Map();
+    for (const link of links || []) {
+      if (!parentByStudent.has(link.student_id)) {
+        parentByStudent.set(link.student_id, link.parent || {});
+      }
+    }
+
+    const rows = (students || []).map(s => [
+      s.id,
+      s.student_number,
+      s.full_name,
+      s.gender,
+      s.dob,
+      s.year_num,
+      s.class_section?.name ?? '',
+      parentByStudent.get(s.id)?.full_name ?? '',
+      parentByStudent.get(s.id)?.phone ?? '',
+      s.created_at,
+    ]);
+
+    logAudit(req.actor.id, 'export.run', null, { what: 'students', rows: rows.length });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="pupils.csv"');
+    res.send(csvBody(
+      ['id', 'student_number', 'full_name', 'gender', 'dob', 'year', 'class', 'parent_name', 'parent_phone', 'created_at'],
+      rows,
+    ));
+  } catch (e) {
+    console.error('[admin/export/students.csv] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/admin/export/engagement.csv?from=YYYY-MM-DD&to=YYYY-MM-DD: every
+// engagement_record (columns from migration 0008) in the date range, with the
+// pupil's name and class joined through students. Capped at 100,000 rows so
+// one runaway request cannot pin the process; the range is paged with
+// selectAllRows semantics (unique final order column) past the 1000-row API
+// cap.
+const ENGAGEMENT_EXPORT_CAP = 100000;
+app.get('/api/admin/export/engagement.csv', requireAdmin, async (req, res) => {
+  try {
+    const from = String(req.query.from || '').trim();
+    const to = String(req.query.to || '').trim();
+    if (!isValidDateStr(from) || !isValidDateStr(to)) {
+      return res.status(400).json({ error: 'from and to must be YYYY-MM-DD dates' });
+    }
+
+    const rows = [];
+    for (let fromIdx = 0; rows.length < ENGAGEMENT_EXPORT_CAP; fromIdx += SELECT_PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from('engagement_records')
+        .select('student_id, date, detected_at, emotion, engagement_state, confidence, student:students(full_name, class_section:class_sections(name))')
+        .gte('date', from)
+        .lte('date', to)
+        .order('date')
+        .order('detected_at')
+        .order('id')
+        .range(fromIdx, fromIdx + SELECT_PAGE_SIZE - 1);
+      if (error) return res.status(500).json({ error: error.message });
+      rows.push(...(data || []));
+      if (!data || data.length < SELECT_PAGE_SIZE) break;
+    }
+    const capped = rows.slice(0, ENGAGEMENT_EXPORT_CAP);
+
+    logAudit(req.actor.id, 'export.run', null, { what: 'engagement', rows: capped.length });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="engagement.csv"');
+    res.send(csvBody(
+      ['student_id', 'full_name', 'class', 'date', 'detected_at', 'emotion', 'engagement_state', 'confidence'],
+      capped.map(r => [
+        r.student_id,
+        r.student?.full_name ?? '',
+        r.student?.class_section?.name ?? '',
+        r.date,
+        r.detected_at,
+        r.emotion,
+        r.engagement_state,
+        r.confidence,
+      ]),
+    ));
+  } catch (e) {
+    console.error('[admin/export/engagement.csv] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/admin/export/faces: the enrolled-faces file itself
+// (ai-service/edge/enrolled_students.json, see ENROLLED_DB_PATH and its
+// AI_TEST_MODE override) sent as an attachment. It holds face vectors, so
+// requireAdmin is mandatory and the bytes go out exactly as they sit on disk:
+// no reformatting, no trimming.
+app.get('/api/admin/export/faces', requireAdmin, (req, res) => {
+  try {
+    let raw;
+    try {
+      raw = fs.readFileSync(enrolledDbPath(), 'utf-8');
+    } catch (readErr) {
+      console.error('[admin/export/faces] read failed:', readErr);
+      return res.status(500).json({ error: 'Failed to read enrolled_students.json' });
+    }
+    // rows = how many pupils the file currently enrols (null when the JSON
+    // cannot be parsed; the file still downloads untouched).
+    let rowCount = null;
+    try {
+      rowCount = (JSON.parse(raw).students || []).length;
+    } catch (_) { /* keep null */ }
+
+    logAudit(req.actor.id, 'export.run', null, { what: 'faces', rows: rowCount });
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', 'attachment; filename="enrolled-students.json"');
+    res.send(raw);
+  } catch (e) {
+    console.error('[admin/export/faces] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// --- Audit trail (S3): /api/admin/audit-logs and its CSV export ----------
+// Asia/Kuala_Lumpur is a fixed UTC+8 offset with no DST, so shifting an
+// instant 8 hours forward and reading it as UTC gives the Malaysian wall
+// clock. The from/to window below is therefore a range of Malaysian
+// calendar days, matching how the page presents the times.
+
+// Today's date (YYYY-MM-DD) in Malaysia time.
+function malaysiaToday() {
+  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// A YYYY-MM-DD date shifted by n days (UTC arithmetic, no DST to hit).
+function shiftDate(dateStr, n) {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+// A created_at instant as "YYYY-MM-DD HH:MM:SS" in Malaysia time, for CSV.
+function auditCsvStamp(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso ?? '');
+  const my = new Date(d.getTime() + 8 * 60 * 60 * 1000);
+  return `${my.toISOString().slice(0, 10)} ${my.toISOString().slice(11, 19)}`;
+}
+
+const AUDIT_TYPES = ['all', 'system', 'user', 'attendance'];
+const AUDIT_PER_PAGE_DEFAULT = 50;
+const AUDIT_PER_PAGE_MAX = 200;
+const AUDIT_EXPORT_CAP = 10000;
+const AUDIT_SELECT = 'id, created_at, actor_id, action, target_type, target_id, metadata, actor:profiles(full_name)';
+
+// Parse the audit-log query parameters shared by the list and export
+// routes. Everything is optional: from/to (YYYY-MM-DD, inclusive, default
+// the last 30 days), actor (a profile id), q (case-insensitive text on the
+// action or the actor's name), type (a tab of the Logs view) and page
+// (1-based) / per_page (default 50, max 200). Answers 400 and returns null
+// when input is bad; otherwise returns the parsed filters, with actorIds
+// filled in when q matches profile names.
+async function resolveAuditFilters(req, res) {
+  const from = typeof req.query.from === 'string' && req.query.from ? req.query.from : shiftDate(malaysiaToday(), -29);
+  const to = typeof req.query.to === 'string' && req.query.to ? req.query.to : malaysiaToday();
+  if (!isValidDateStr(from) || !isValidDateStr(to)) {
+    res.status(400).json({ error: 'from and to must be YYYY-MM-DD dates' });
+    return null;
+  }
+
+  const actor = typeof req.query.actor === 'string' ? req.query.actor.trim() : '';
+  if (actor && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(actor)) {
+    res.status(400).json({ error: 'actor must be a profile id' });
+    return null;
+  }
+
+  const type = typeof req.query.type === 'string' && req.query.type ? req.query.type : 'all';
+  if (!AUDIT_TYPES.includes(type)) {
+    res.status(400).json({ error: 'type must be one of all, system, user, attendance' });
+    return null;
+  }
+
+  // PostgREST's or= treats commas and parentheses as syntax and * and % as
+  // wildcards, so strip them from a search term before it goes into an
+  // ilike pattern.
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().replace(/[,()\\%*]/g, '') : '';
+
+  let actorIds = [];
+  if (q) {
+    // q also matches the actor's name: resolve the matching profile ids
+    // first so the main query can stay a single PostgREST filter set.
+    const { data: named, error: namedErr } = await supabase
+      .from('profiles')
+      .select('id')
+      .ilike('full_name', `%${q}%`);
+    if (namedErr) {
+      console.error('[admin/audit-logs] actor name lookup failed:', namedErr);
+      res.status(500).json({ error: namedErr.message });
+      return null;
+    }
+    actorIds = (named || []).map(p => p.id);
+  }
+
+  let page = Number(req.query.page);
+  if (!Number.isInteger(page) || page < 1) page = 1;
+  let perPage = Number(req.query.per_page);
+  if (!Number.isInteger(perPage) || perPage < 1) perPage = AUDIT_PER_PAGE_DEFAULT;
+  if (perPage > AUDIT_PER_PAGE_MAX) perPage = AUDIT_PER_PAGE_MAX;
+
+  return { from, to, actor: actor || null, q, actorIds, type, page, perPage };
+}
+
+// One filtered audit_logs query for the list and export routes, newest
+// first, with the id as tie-break so rows sharing a created_at cannot
+// shuffle between pages. The type tab mirrors the AdminPanel Logs filter:
+// a row matches when its target_type names the tab, or when it has no
+// target_type and its action prefix does (browser-written rows have no
+// target_type, and their actions start with 'attendance.').
+function buildAuditLogQuery(filters, withCount) {
+  let query = supabase
+    .from('audit_logs')
+    .select(AUDIT_SELECT, withCount ? { count: 'exact' } : undefined)
+    .gte('created_at', `${filters.from}T00:00:00+08:00`)
+    .lt('created_at', `${shiftDate(filters.to, 1)}T00:00:00+08:00`)
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false });
+  if (filters.actor) query = query.eq('actor_id', filters.actor);
+  if (filters.q) {
+    const ids = filters.actorIds.length ? `,actor_id.in.(${filters.actorIds.join(',')})` : '';
+    query = query.or(`action.ilike.*${filters.q}*${ids}`);
+  }
+  if (filters.type !== 'all') {
+    query = query.or(`target_type.ilike.${filters.type},and(target_type.is.null,action.ilike.${filters.type}.*)`);
+  }
+  return query;
+}
+
+// GET /api/admin/audit-logs: one page of the audit trail, newest first.
+// Optional query parameters: from, to, actor, q, type, page (1-based) and
+// per_page (default 50, max 200). Answer: { rows: [{ id, created_at,
+// actor_id, actor_name, action, target_type, target_id, metadata }],
+// total, page, per_page }.
+app.get('/api/admin/audit-logs', requireAdmin, async (req, res) => {
+  const filters = await resolveAuditFilters(req, res);
+  if (!filters) return;
+
+  try {
+    const { data, error, count } = await buildAuditLogQuery(filters, true)
+      .range((filters.page - 1) * filters.perPage, filters.page * filters.perPage - 1);
+    if (error) return res.status(500).json({ error: error.message });
+
+    const rows = (data || []).map(row => ({
+      id: row.id,
+      created_at: row.created_at,
+      actor_id: row.actor_id,
+      actor_name: row.actor?.full_name ?? null,
+      action: row.action,
+      target_type: row.target_type,
+      target_id: row.target_id,
+      metadata: row.metadata,
+    }));
+    res.json({ rows, total: count ?? rows.length, page: filters.page, per_page: filters.perPage });
+  } catch (e) {
+    console.error('[admin/audit-logs] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/admin/audit-logs/export: the same filters, every row up to
+// 10,000, as a CSV download with columns created_at (Malaysia time),
+// actor_name, action, target_type, target_id and metadata (JSON in one
+// cell, quotes doubled by csvCell).
+app.get('/api/admin/audit-logs/export', requireAdmin, async (req, res) => {
+  const filters = await resolveAuditFilters(req, res);
+  if (!filters) return;
+
+  try {
+    const rows = [];
+    for (let from = 0; rows.length < AUDIT_EXPORT_CAP; from += SELECT_PAGE_SIZE) {
+      const { data, error } = await buildAuditLogQuery(filters, false)
+        .range(from, from + SELECT_PAGE_SIZE - 1);
+      if (error) return res.status(500).json({ error: error.message });
+      rows.push(...(data || []));
+      if (!data || data.length < SELECT_PAGE_SIZE) break;
+    }
+    const capped = rows.slice(0, AUDIT_EXPORT_CAP);
+
+    logAudit(req.actor.id, 'export.run', null, { what: 'audit-logs', rows: capped.length });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="audit-logs.csv"');
+    res.send(csvBody(
+      ['created_at', 'actor_name', 'action', 'target_type', 'target_id', 'metadata'],
+      capped.map(r => [
+        auditCsvStamp(r.created_at),
+        r.actor?.full_name ?? '',
+        r.action,
+        r.target_type,
+        r.target_id,
+        JSON.stringify(r.metadata ?? {}),
+      ]),
+    ));
+  } catch (e) {
+    console.error('[admin/audit-logs/export] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// --- Consent overview (S2): queue items 21 and 24 ------------------------
+// One status word per pupil from ALL of the pupil's biometric_consents rows,
+// newest created_at first (migration 0003 keeps every answer, and the parent
+// portal revokes the older rows before inserting the new decision):
+//   pending   = no consent row at all (the parent has not answered yet; a
+//               recorded "no" is an answer, so it is never pending)
+//   granted   = the newest row is a yes that is not revoked
+//   withdrawn = the newest row is a yes whose revoked_at is set, or a "no"
+//               recorded after an earlier yes (the withdrawal date shown is
+//               that yes's revoked_at)
+//   refused   = the parent answered no and never yes
+// The four words partition every pupil, so the counts add up to the roll.
+function classifyConsent(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { status: 'pending', policy_version: null, decided_at: null, revoked_at: null };
+  }
+  const latest = rows[rows.length - 1];
+  const latestYes = [...rows].reverse().find((row) => row.granted === true);
+  const base = { policy_version: latest.policy_version ?? null, decided_at: latest.created_at ?? null };
+  if (latest.granted === true) {
+    return { ...base, status: latest.revoked_at ? 'withdrawn' : 'granted', revoked_at: latest.revoked_at ?? null };
+  }
+  if (latestYes) {
+    return { ...base, status: 'withdrawn', revoked_at: latestYes.revoked_at ?? null };
+  }
+  return { ...base, status: 'refused', revoked_at: null };
+}
+
+// GET /api/admin/consents: the admin's consent chase list. pending pairs every
+// pupil whose parent has not answered with the linked parent's name and phone
+// (one parent per pupil: primary link first, then the lowest parent id, the
+// same pick as the pupils export, so both screens name the same parent);
+// withdrawn also carries the refused pupils, which the screen labels
+// "Refused" instead of a date. asked_at is the newest consent row's
+// created_at, or null when no row exists yet.
+app.get('/api/admin/consents', requireAdmin, async (req, res) => {
+  try {
+    const [studentRes, consentRes, linkRes] = await Promise.all([
+      selectAllRows(() => supabase
+        .from('students')
+        .select('id, full_name, year_num, class_section:class_sections(name)')
+        .order('id')),
+      selectAllRows(() => supabase
+        .from('biometric_consents')
+        .select('student_id, granted, revoked_at, policy_version, created_at')
+        .order('created_at')
+        .order('id')),
+      selectAllRows(() => supabase
+        .from('parent_students')
+        .select('student_id, parent_id, is_primary, parent:profiles(full_name, phone)')
+        .order('student_id')
+        .order('is_primary', { ascending: false })
+        .order('parent_id')),
+    ]);
+    if (studentRes.error) return res.status(500).json({ error: studentRes.error.message });
+    if (consentRes.error) return res.status(500).json({ error: consentRes.error.message });
+    if (linkRes.error) return res.status(500).json({ error: linkRes.error.message });
+
+    // student_id -> that pupil's consent rows, oldest first (the query
+    // already orders by created_at then id, and selectAllRows preserves it).
+    const rowsByStudent = new Map();
+    for (const row of consentRes.data || []) {
+      const list = rowsByStudent.get(row.student_id);
+      if (list) list.push(row);
+      else rowsByStudent.set(row.student_id, [row]);
+    }
+    const parentByStudent = new Map();
+    for (const link of linkRes.data || []) {
+      if (!parentByStudent.has(link.student_id)) {
+        parentByStudent.set(link.student_id, {
+          parent_id: link.parent_id ?? null,
+          full_name: link.parent?.full_name ?? null,
+          phone: link.parent?.phone ?? null,
+        });
+      }
+    }
+
+    const pending = [];
+    const withdrawn = [];
+    const counts = { pending: 0, granted: 0, withdrawn: 0, refused: 0 };
+    for (const student of studentRes.data || []) {
+      const verdict = classifyConsent(rowsByStudent.get(student.id));
+      counts[verdict.status] += 1;
+      const parent = parentByStudent.get(student.id)
+        || { parent_id: null, full_name: null, phone: null };
+      if (verdict.status === 'pending') {
+        pending.push({
+          student_id: student.id,
+          full_name: student.full_name,
+          year_num: student.year_num,
+          class_name: student.class_section?.name ?? null,
+          parent_id: parent.parent_id,
+          parent_name: parent.full_name,
+          parent_phone: parent.phone,
+          asked_at: verdict.decided_at,
+        });
+      } else if (verdict.status === 'withdrawn' || verdict.status === 'refused') {
+        withdrawn.push({
+          student_id: student.id,
+          full_name: student.full_name,
+          year_num: student.year_num,
+          class_name: student.class_section?.name ?? null,
+          parent_id: parent.parent_id,
+          parent_name: parent.full_name,
+          revoked_at: verdict.revoked_at,
+          // F5: the screen labels the row from this word, never from a null
+          // date (withdrawn = a yes that was revoked, refused = a no).
+          status: verdict.status,
+        });
+      }
+    }
+    // Pending order: year, class, name (the same key tidies the withdrawn
+    // table, whose order the brief leaves open).
+    const byYearClassName = (a, b) => (a.year_num - b.year_num)
+      || String(a.class_name ?? '').localeCompare(String(b.class_name ?? ''))
+      || String(a.full_name ?? '').localeCompare(String(b.full_name ?? ''));
+    pending.sort(byYearClassName);
+    withdrawn.sort(byYearClassName);
+
+    res.json({ pending, withdrawn, counts });
+  } catch (e) {
+    console.error('[admin/consents] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/admin/students/:studentId/consent-status: the four-word status for
+// one pupil. decided_at and policy_version come from the pupil's newest
+// consent row (both null while pending); revoked_at is the withdrawal date
+// the overview list shows for the same pupil.
+app.get('/api/admin/students/:studentId/consent-status', requireAdmin, async (req, res) => {
+  const studentId = req.params.studentId;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!UUID_RE.test(studentId)) {
+    return res.status(400).json({ error: 'Valid student ID is required' });
+  }
+  try {
+    const { data: rows, error } = await supabase
+      .from('biometric_consents')
+      .select('granted, revoked_at, policy_version, created_at')
+      .eq('student_id', studentId)
+      .order('created_at')
+      .order('id');
+    if (error) return res.status(500).json({ error: error.message });
+    res.json(classifyConsent(rows || []));
+  } catch (e) {
+    console.error('[admin/consent-status] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 app.get('/api/digest/mode', requireAdmin, (req, res) => {
   res.json({ mode: process.env.GMAIL_APP_PASSWORD ? 'smtp' : 'dry' });
 });

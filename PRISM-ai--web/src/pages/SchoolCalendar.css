@@ -1,0 +1,85 @@
+/* ============================================================
+   SCHOOL CALENDAR PAGE
+   Globals (btn, card, card-header, page-header, word, form-group,
+   field-error, page-subtitle) live in index.css and are used as-is.
+   ============================================================ */
+
+.schoolcalendar-page {
+  position: relative;
+  padding-bottom: 48px;
+}
+
+/* Cards stay plain rounded rectangles on this page (no clip-path). */
+.schoolcalendar-card {
+  clip-path: none;
+  border-radius: 12px;
+  margin-bottom: 24px;
+}
+
+/* Add form: date, name and button on one line when there is room. */
+.schoolcalendar-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.schoolcalendar-form .form-group { margin-bottom: 0; }
+.schoolcalendar-form-date { max-width: 220px; }
+.schoolcalendar-form-name { flex: 1; min-width: 240px; max-width: 420px; }
+.schoolcalendar-add-btn { white-space: nowrap; }
+.schoolcalendar-form-error { margin-top: 12px; }
+
+/* Holidays tables */
+.schoolcalendar-table th,
+.schoolcalendar-table td {
+  padding: 10px 8px;
+  text-align: left;
+  vertical-align: middle;
+}
+.schoolcalendar-table th {
+  font-family: var(--accent);
+  font-size: 15px;
+  color: var(--ink-soft);
+  border-bottom: 2px solid var(--ink);
+}
+.schoolcalendar-table td {
+  font-family: var(--body);
+  font-size: 17px;
+  color: var(--ink);
+  border-bottom: 1px solid var(--ink-faint);
+}
+/* Past dates sit in the faint ink colour. */
+.schoolcalendar-table-past th,
+.schoolcalendar-table-past td { color: var(--ink-faint); }
+
+.schoolcalendar-row-actions { text-align: right; }
+.schoolcalendar-remove-btn { font-size: 13px; padding: 6px 12px; white-space: nowrap; }
+
+/* Inline remove confirmation strip */
+.schoolcalendar-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  border: 2px solid var(--red);
+  border-radius: 8px;
+  background: rgba(224, 74, 63, 0.08);
+  padding: 14px 18px;
+  margin-bottom: 18px;
+}
+.schoolcalendar-confirm-text { font-family: var(--body); font-weight: 700; color: var(--ink); }
+.schoolcalendar-confirm-actions { display: flex; gap: 10px; }
+
+.schoolcalendar-past-heading {
+  font-family: var(--accent);
+  font-size: 18px;
+  color: var(--ink-faint);
+  margin: 24px 0 8px;
+}
+
+.schoolcalendar-note {
+  font-family: var(--body);
+  font-size: 17px;
+  color: var(--ink-soft);
+}

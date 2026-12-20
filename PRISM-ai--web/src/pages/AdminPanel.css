@@ -90,7 +90,7 @@
    ========================================================================== */
 .admin-tabs {
   display: flex;
-  /* 12px so all five tabs fit one row at 1280px with the sidebar open. */
+  /* 12px gap; seven tabs wrap to a second row below ~1100px. */
   gap: 12px;
   margin: 30px 0 22px;
   flex-wrap: wrap;
@@ -120,6 +120,8 @@
 .admin-tab:nth-child(3) { transform: rotate(-0.8deg); }
 .admin-tab:nth-child(4) { transform: rotate(1.6deg); }
 .admin-tab:nth-child(5) { transform: rotate(-1.1deg); }
+.admin-tab:nth-child(6) { transform: rotate(1.3deg); }
+.admin-tab:nth-child(7) { transform: rotate(-1.4deg); }
 
 .admin-tab:hover {
   background: var(--yellow);
@@ -234,13 +236,42 @@
   color: var(--ink-soft);
 }
 
+/* F6: the actions cell must fit its buttons on one line. The min-width
+   sizes the column; flex-shrink: 0 keeps any extra squeeze (and the text
+   buttons' nowrap below) from clipping a label; the table-scroll wrapper
+   above still lets narrow screens reach everything. */
 .admin-action-btns {
   display: flex;
   gap: 8px;
+  min-width: 360px;
 }
+.admin-action-btns .btn { flex-shrink: 0; }
+.admin-btn-nowrap { white-space: nowrap; }
 .btn-icon {
   padding: 8px 10px;
   min-width: auto;
+}
+
+/* F8: account status badges (green active, red deactivated). */
+.admin-badge-active   { background: var(--green); }
+.admin-badge-inactive { background: var(--red); }
+
+/* F10: the AI Accuracy card now carries a word value and an honesty line
+   instead of the unmeasured 95.5 percent figure. The card keeps its
+   s-orange place and colour; only the value typography is scaled down so
+   the words fit one line. */
+.admin-page .admin-stat-word {
+  font-size: 34px;
+  line-height: 1.1;
+}
+.admin-page .admin-stat-sub {
+  display: block;
+  font-family: var(--body);
+  font-size: 13px;
+  line-height: 1.3;
+  margin-top: 6px;
+  color: var(--paper-light);
+  opacity: 0.9;
 }
 
 /* Role badges — use design palette, not slate */
@@ -1240,6 +1271,53 @@
   color: var(--red, #e04a3f);
 }
 
+/* Reset-password and temporary-password dialogs reuse the delete-user dialog
+   sizing (.modal base plus user-delete-message typography). */
+.user-reset-modal-card,
+.user-temp-password-modal-card {
+  max-width: 460px;
+}
+
+/* Temporary password row: password in the mono font with a Copy button. */
+.admin-temp-password-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 6px;
+  flex-wrap: wrap;
+}
+
+.admin-temp-password {
+  font-family: var(--mono);
+  font-size: 15px;
+  padding: 6px 10px;
+  background: rgba(31, 26, 18, 0.06);
+  border-radius: 6px;
+  word-break: break-all;
+}
+
+/* Users table: name with the children line stacked under parent rows. */
+.admin-user-name-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-user-children {
+  font-family: var(--accent);
+  font-size: 16px;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.admin-user-children-none {
+  font-family: var(--accent);
+  font-size: 16px;
+  line-height: 1.2;
+  color: var(--ink-faint);
+}
+
 /* ==========================================================================
    RESPONSIVE
    ========================================================================== */
@@ -1307,6 +1385,97 @@
      diagonal cuts in from 94% width. */
   padding-top: 28px;
   padding-right: 80px;
+}
+
+/* F7: users search box, left of the role filter. Same input look as the
+   face-filter-group selects so the controls row reads as one strip. */
+.admin-search-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+}
+.admin-search-group label {
+  font-family: var(--body);
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.admin-search-group input {
+  font-family: var(--body);
+  font-size: 15px;
+  padding: 10px 16px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  color: var(--ink);
+  min-width: 200px;
+}
+.admin-search-group input:focus {
+  background: var(--yellow);
+  outline: none;
+}
+
+/* F9: sending-status light under the Parent absence emails line, copied
+   from the AdminExports card (adminexports-light-line / adminexports-dot). */
+.admin-digest-light {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--body);
+  font-size: 17px;
+  color: var(--ink);
+  margin: 8px 0 0;
+}
+.admin-digest-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 2px solid rgba(31, 26, 18, 0.25);
+}
+.admin-digest-dot.is-green  { background: var(--green); }
+.admin-digest-dot.is-yellow { background: var(--yellow); }
+.admin-digest-dot.is-red    { background: var(--red); }
+
+/* F8: deactivate dialog homeroom reassignment lines. */
+.admin-reassign-block { margin: 4px 0 6px; }
+.admin-reassign-title {
+  font-family: var(--body);
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--ink);
+  margin: 0 0 8px;
+}
+.admin-reassign-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.admin-reassign-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.admin-reassign-row label {
+  font-family: var(--body);
+  font-size: 16px;
+  color: var(--ink);
+}
+.admin-reassign-row select {
+  font-family: var(--body);
+  font-size: 15px;
+  padding: 8px 12px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  color: var(--ink);
+  min-width: 200px;
+}
+.admin-reassign-row select:focus {
+  background: var(--yellow);
+  outline: none;
 }
 
 .admin-log-target {

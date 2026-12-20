@@ -8,6 +8,8 @@ import Students from './pages/Students';
 import Reports from './pages/Reports';
 import Engagement from './pages/Engagement';
 import AdminPanel from './pages/AdminPanel';
+import SchoolCalendar from './pages/SchoolCalendar';
+import SchoolSetup from './pages/SchoolSetup';
 import ParentPortal from './pages/ParentPortal';
 import ParentConsent from './pages/ParentConsent';
 import ClassDetail from './pages/ClassDetail';
@@ -38,6 +40,8 @@ export default function App() {
           <Route path="reports" element={<Reports />} />
           <Route path="engagement" element={<Engagement />} />
           <Route path="admin" element={<ProtectedRoute requireRole="admin"><AdminPanel /></ProtectedRoute>} />
+          <Route path="school-calendar" element={<ProtectedRoute requireRole="admin"><SchoolCalendar /></ProtectedRoute>} />
+          <Route path="school-setup" element={<ProtectedRoute requireRole="admin"><SchoolSetup /></ProtectedRoute>} />
           <Route path="camera" element={<Camera />} />
           <Route path="class/:year/:className" element={<ClassDetail />} />
           <Route path="attendance" element={<Attendance />} />

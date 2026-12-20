@@ -48,6 +48,18 @@ function todayISODate() {
   return `${y}-${m}-${day}`;
 }
 
+function dateInWords(isoDate) {
+  // "Friday, 18 December 2026" from a YYYY-MM-DD string. Parsed piece by
+  // piece in local time so the spoken date never shifts a day.
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-GB', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
 export default function Attendance() {
   const { year, className } = useParams();
   const toast = useToast();
@@ -57,16 +69,20 @@ export default function Attendance() {
   const yearCtx = useContext(YearContext) || { selectedYear: null };
   const yearNum = year ? Number(year) : null;
 
-  const today = new Date();
-  const dateString = today.toLocaleDateString('en-GB', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
-  // Stable YYYY-MM-DD for the hooks (today changes only when the component
-  // re-mounts, which is fine for a take-attendance page).
-  const dateISO = useMemo(() => todayISODate(), []);
+  // Chosen date for the whole page (item 26): today by default, and the
+  // teacher can pick any date up to today on the class picker to correct a
+  // past day. PickerView and MarkingView both receive this date.
+  const todayISO = todayISODate();
+  const [dateISO, setDateISO] = useState(() => todayISODate());
+  const dateString = dateInWords(dateISO);
+
+  // Future dates are not allowed: the input's max hides them and this guard
+  // falls back to today if one slips through anyway.
+  const handleDateChange = (event) => {
+    const next = event.target.value;
+    if (!next) return;
+    setDateISO(next > todayISO ? todayISO : next);
+  };
 
   // Picker mode renders one branch; marking mode renders another. Render both
   // branches from this single component so all hook calls stay top-level.
@@ -134,6 +150,7 @@ export default function Attendance() {
         selectedYear={targetYear}
         dateString={dateString}
         dateISO={dateISO}
+        onDateChange={handleDateChange}
       />
     );
   }
@@ -154,9 +171,10 @@ export default function Attendance() {
 /* ============================================================
    PICKER VIEW — list all class sections for the current year
    ============================================================ */
-function PickerView({ selectedYear, dateString, dateISO }) {
+function PickerView({ selectedYear, dateString, dateISO, onDateChange }) {
   const { profile } = useAuth();
   const isTeacher = profile?.role === 'teacher';
+  const todayISO = todayISODate();
   const { classSections, loading: sectionsLoading, error: sectionsError } = useClassSections({ year: selectedYear });
   const { students: yearStudents, loading: studentsLoading } = useStudents({ year: selectedYear });
   const { records: todayRecords, loading: attendanceLoading } = useAttendance({ fromDate: dateISO, toDate: dateISO });
@@ -241,6 +259,22 @@ function PickerView({ selectedYear, dateString, dateISO }) {
                   : (selectedYear ? `All Classes (Year ${selectedYear})` : 'All Classes'))
               : (selectedYear ? `Year ${selectedYear}` : 'All Years')} &middot; {dateString}
           </p>
+          <div className="attendance-date-pick">
+            <label className="attendance-date-label" htmlFor="attendance-date-input">Date</label>
+            <input
+              id="attendance-date-input"
+              type="date"
+              className="attendance-date-input"
+              max={todayISO}
+              value={dateISO}
+              onChange={onDateChange}
+            />
+            {dateISO !== todayISO && (
+              <p className="attendance-date-hint">
+                You are correcting {dateString}. Changes are saved for that day.
+              </p>
+            )}
+          </div>
           {isTeacher && hasHomeroom && (
             <div className="scope-toggle" role="tablist" aria-label="View scope">
               <span className="tape tl" />
@@ -395,6 +429,13 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
   const [arrivalOverrides, setArrivalOverrides] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [saveProgress, setSaveProgress] = useState({ done: 0, total: 0 });
+  // Item 27: set before a second save over records that already exist.
+  const [replaceConfirmOpen, setReplaceConfirmOpen] = useState(false);
+
+  // A date change can only come from the picker view (the Date control lives
+  // there), which unmounts this view, so a fresh mount always starts from
+  // the records loaded for the chosen date: the DB maps below are the
+  // starting values and the local overrides begin empty (item 26).
 
   const statuses = useMemo(
     function mergeStatuses() { return { ...dbStatuses, ...statusOverrides }; },
@@ -417,9 +458,15 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
     },
     [students, dbStatuses]
   );
-  // Locked either because the teacher just submitted this visit or because
-  // this class-day was already submitted earlier (DB state).
-  const locked = submitted || dbSubmitted;
+  // Locked either because the teacher just submitted this visit or, for
+  // TODAY only, because this class-day was already submitted earlier (DB
+  // state). Supervisor decision, package A2: the D-J1-1 hard lock is lifted
+  // for a PAST date so a fully marked past day can be corrected (item 26);
+  // the replace confirm below then guards every re-save over existing
+  // records, so nothing is overwritten silently (item 27). Today is
+  // unchanged: locked = submitted || dbSubmitted.
+  const chosenDateIsPast = dateISO !== todayISODate();
+  const locked = submitted || (!chosenDateIsPast && dbSubmitted);
 
   const setStudentStatus = (studentId, status) => {
     setStatusOverrides(prev => ({ ...prev, [studentId]: status }));
@@ -527,17 +574,12 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
   const wordColor = classWordColor[className] || 'k';
   const clsColor = section?.color || classColors[className];
 
-  const handleSubmit = async () => {
-    if (saving) return;
-
-    const toSave = students.filter(s => statuses[s.id]);
-    if (toSave.length === 0) return;
-
-    setSaveProgress({ done: 0, total: toSave.length });
+  const saveMarks = async (rows) => {
+    setSaveProgress({ done: 0, total: rows.length });
 
     let failed = 0;
-    for (let i = 0; i < toSave.length; i += 1) {
-      const s = toSave[i];
+    for (let i = 0; i < rows.length; i += 1) {
+      const s = rows[i];
       const status = statuses[s.id];
       const payload = {
         studentId: s.id,
@@ -547,24 +589,56 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
       };
       const { error: saveError } = await markAttendance(payload);
       if (saveError) failed += 1;
-      setSaveProgress({ done: i + 1, total: toSave.length });
+      setSaveProgress({ done: i + 1, total: rows.length });
     }
 
     if (failed > 0) {
       toast(
-        `Saved ${toSave.length - failed} of ${toSave.length} — ${failed} failed. Please retry.`,
+        `Saved ${rows.length - failed} of ${rows.length} — ${failed} failed. Please retry.`,
         'error'
       );
     } else {
       setSubmitted(true);
-      toast(
-        `Attendance for ${className} saved — ${markedCount}/${totalStudents} marked`,
-        'success'
-      );
+      // Item 28: pupils without a student id are skipped, never counted as
+      // failures; the success message names them when there were any.
+      const skippedCount = students.filter(s => statuses[s.id] && !s.id).length;
+      if (skippedCount > 0) {
+        toast(
+          `Saved for ${rows.length} pupils. ${skippedCount} pupils without an id were skipped.`,
+          'success'
+        );
+      } else {
+        toast(
+          `Attendance for ${className} saved — ${markedCount}/${totalStudents} marked`,
+          'success'
+        );
+      }
       setStatusOverrides({});
       setArrivalOverrides({});
       refreshAttendance();
     }
+  };
+
+  const handleSubmit = async () => {
+    if (saving) return;
+
+    // Item 28: a row without a student id cannot be saved; it is skipped and
+    // every row that can be saved still goes through, so the save never
+    // fails as a whole because of one pupil.
+    const toSave = students.filter(s => statuses[s.id] && s.id);
+    if (toSave.length === 0) return;
+
+    // Item 27: a second save over an already saved class-day is never
+    // silent. For a past date, any record for this class and date asks
+    // first; only Replace reaches the save. Today stays one save: the
+    // camera may already have written rows for today, so the normal first
+    // manual save of today must not open this dialog.
+    if (chosenDateIsPast && (existingRecords || []).length > 0) {
+      setReplaceConfirmOpen(true);
+      return;
+    }
+
+    await saveMarks(toSave);
   };
 
   const initialLoading = sectionsLoading || studentsLoading || attendanceLoading;
@@ -707,6 +781,42 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Item 27: nothing is overwritten without this confirm. */}
+      {replaceConfirmOpen && (
+        <div className="attendance-confirm-backdrop" role="presentation">
+          <div
+            className="attendance-confirm-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Replace saved marks"
+          >
+            <span className="tape tl" />
+            <p className="attendance-confirm-message">
+              This class was already saved for {dateString}. Save again and replace the earlier marks?
+            </p>
+            <div className="attendance-confirm-actions">
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setReplaceConfirmOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-green"
+                onClick={() => {
+                  setReplaceConfirmOpen(false);
+                  saveMarks(students.filter(s => statuses[s.id] && s.id));
+                }}
+              >
+                Replace
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import {
   LayoutDashboard, Users, FileBarChart, Settings, Bell, Menu, X, LogOut,
-  UserCog, ChevronDown, Video, ClipboardCheck, BarChart3, Activity
+  UserCog, ChevronDown, Video, ClipboardCheck, BarChart3, Activity, School, CalendarDays
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import useYears from '../hooks/useYears';
@@ -35,6 +35,8 @@ const sidebarSections = [
     adminOnly: true,
     links: [
       { path: '/dashboard/admin', label: 'Admin Panel', icon: UserCog },
+      { path: '/dashboard/school-calendar', label: 'School Calendar', icon: CalendarDays },
+      { path: '/dashboard/school-setup', label: 'School Setup', icon: School },
     ]
   },
 ];

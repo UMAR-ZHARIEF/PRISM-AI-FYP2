@@ -41,6 +41,40 @@
   box-shadow: var(--shadow-paper);
 }
 
+/* === DATE PICKER (item 26: correct a past day) =========== */
+.attendance-date-pick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.attendance-date-label {
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.attendance-date-input {
+  font-family: var(--mono);
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.attendance-date-hint {
+  flex-basis: 100%;
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--ink-soft);
+  margin: 0;
+}
+
 /* === MARKING HEADER ====================================== */
 .marking-header {
   flex-direction: row;
@@ -354,6 +388,39 @@
   background: var(--yellow);
   color: var(--ink);
   border-color: var(--yellow);
+}
+
+/* === REPLACE CONFIRM (item 27: never overwrite silently) = */
+.attendance-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(31, 26, 18, 0.5);
+}
+.attendance-confirm-card {
+  position: relative;
+  width: 100%;
+  max-width: 460px;
+  background: var(--paper-light);
+  color: var(--ink);
+  border-radius: 12px;
+  box-shadow: var(--shadow-paper);
+  padding: 28px 26px;
+}
+.attendance-confirm-message {
+  font-family: var(--body);
+  font-size: 17px;
+  line-height: 1.5;
+  margin: 0 0 20px;
+}
+.attendance-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
 }
 
 /* === NOT FOUND =========================================== */

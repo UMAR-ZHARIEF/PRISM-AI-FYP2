@@ -1,0 +1,175 @@
+/* ============================================================
+   SCHOOL SETUP PAGE
+   Globals (page-header, word, btn, modal-overlay, modal, table)
+   live in index.css and are used as-is. Every rule here is
+   scoped with .schoolsetup-.
+   ============================================================ */
+
+.schoolsetup-page {
+  position: relative;
+  padding-bottom: 48px;
+}
+
+/* === HEADER ============================================== */
+.schoolsetup-page .page-subtitle {
+  font: 400 19px/1.5 var(--body);
+  color: var(--ink-soft);
+  margin-top: 9px;
+  max-width: 720px;
+}
+
+/* === YEAR CARD (rectangle, rounded corners, no clip-path) = */
+.schoolsetup-card {
+  background: var(--paper-light);
+  padding: 26px 30px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-paper);
+  margin-bottom: 26px;
+}
+
+.schoolsetup-year-title {
+  font-family: var(--display);
+  font-size: 30px;
+  font-weight: 900;
+  margin: 0 0 16px;
+  color: var(--ink);
+}
+
+/* === CLASS TABLE ========================================= */
+.schoolsetup-page .schoolsetup-table-scroll { overflow-x: auto; }
+
+.schoolsetup-page table {
+  font-family: var(--body);
+  min-width: 480px;
+}
+
+.schoolsetup-class-name {
+  font-family: var(--body);
+  font-size: 17px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.schoolsetup-select {
+  min-width: 220px;
+  padding: 9px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background: var(--paper-light);
+  font-family: var(--body);
+  font-size: 16px;
+  color: var(--ink);
+}
+.schoolsetup-select:focus { background: var(--yellow); }
+.schoolsetup-select:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* === SUBJECT TEACHERS ==================================== */
+.schoolsetup-subjects { margin-top: 22px; }
+
+.schoolsetup-subjects-title {
+  font-family: var(--display);
+  font-size: 20px;
+  font-weight: 900;
+  margin: 0 0 12px;
+  color: var(--ink);
+}
+
+.schoolsetup-chip-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.schoolsetup-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.schoolsetup-chip {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--accent);
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--paper-deep);
+  padding: 4px 14px;
+  border-radius: 16px;
+}
+
+.schoolsetup-chip-remove {
+  font-family: var(--accent);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--red);
+  padding: 2px 8px;
+}
+.schoolsetup-chip-remove:hover { text-decoration: underline; }
+.schoolsetup-chip-remove:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.schoolsetup-add-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.schoolsetup-add-btn { flex-shrink: 0; }
+
+/* === MESSAGES (inside the card) ========================== */
+.schoolsetup-hint {
+  font-family: var(--accent);
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  margin: 8px 0 0;
+}
+
+.schoolsetup-saved {
+  font-family: var(--body);
+  font-weight: 700;
+  color: var(--green);
+  margin: 12px 0 0;
+  /* F11: fully visible for 3 seconds; the fade fills the last 600 ms
+     (83.3 percent of the 3.6s lifetime). The old 3s/70 percent split
+     started dimming at 2.1s, so the line was half gone before the
+     "fades after 3 seconds" window even opened. */
+  animation: schoolsetup-saved-fade 3.6s ease forwards;
+}
+
+@keyframes schoolsetup-saved-fade {
+  0%, 83.3% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.schoolsetup-error {
+  font-family: var(--body);
+  font-weight: 700;
+  color: var(--red);
+  margin: 12px 0 0;
+}
+
+/* === REPLACE CONFIRMATION (global modal classes) ========= */
+.schoolsetup-confirm-text {
+  font-family: var(--body);
+  font-size: 18px;
+  color: var(--ink);
+  margin: 0 0 22px;
+}
+
+.schoolsetup-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* === NARROW SCREENS ====================================== */
+@media (max-width: 640px) {
+  .schoolsetup-card { padding: 20px 16px; }
+  .schoolsetup-select { min-width: 180px; }
+  .schoolsetup-page .page-subtitle { font-size: 17px; }
+}

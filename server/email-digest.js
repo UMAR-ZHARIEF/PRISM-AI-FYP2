@@ -72,6 +72,17 @@ function localDateStr(d) {
   return `${y}-${m}-${day}`;
 }
 
+// Pure non-school-day rule (migration 0022, package A4): no absence email on
+// Saturdays, Sundays or a school_holidays date. dateStr is 'YYYY-MM-DD' and
+// holidays is an array of date strings. The 'T00:00:00' suffix forces a LOCAL
+// date parse (a bare 'YYYY-MM-DD' would be UTC midnight, so near the date
+// line the weekday could land on the neighbouring day).
+function isNonSchoolDay(dateStr, holidays) {
+  const weekday = new Date(`${dateStr}T00:00:00`).getDay(); // 0 Sun, 6 Sat
+  if (weekday === 0 || weekday === 6) return true;
+  return Array.isArray(holidays) && holidays.includes(dateStr);
+}
+
 // Paged auth.users → id→email map (same pattern as /api/admin/users/list).
 async function loadParentEmailMap() {
   const emailById = new Map();
@@ -138,6 +149,22 @@ async function runAbsenceDigest({ force = false } = {}) {
     if (!force && lastSent === day) {
       console.log(`[digest] skip: day ${day} already sent (marker) — force=${force}`);
       return { ...base, sent: 0, skipped: true, reason: 'already-sent-today', markerUpdated: false };
+    }
+
+    // ── 1b. Non-school-day gate (weekends + school_holidays, migration
+    //        0022): when school is closed no absence email is composed.
+    //        The read is guarded: a failure (the table is not migrated yet)
+    //        only warns and the run continues exactly as before, so this
+    //        check can never stop or crash a real run.
+    const { data: holidayRows, error: holErr } = await supabase
+      .from('school_holidays')
+      .select('holiday_date');
+    if (holErr) {
+      console.warn(`[digest] holiday read failed (continuing without the non-school-day check): ${holErr.message}`);
+    } else if (isNonSchoolDay(day, (holidayRows || []).map((r) => r.holiday_date))) {
+      console.log(`[digest] non-school day, no absence email (day ${day}): marking the day sent so the scheduler does not retry`);
+      const markerUpdated = await markDaySent(day);
+      return { ...base, sent: 0, skipped: false, reason: 'non-school-day', markerUpdated };
     }
 
     // ── 2. Local school-day window: local midnight → now ─────────────────
@@ -302,4 +329,4 @@ async function runAbsenceDigest({ force = false } = {}) {
   }
 }
 
-module.exports = { runAbsenceDigest, init };
+module.exports = { runAbsenceDigest, init, isNonSchoolDay };

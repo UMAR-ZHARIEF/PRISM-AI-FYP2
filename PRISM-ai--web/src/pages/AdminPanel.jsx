@@ -1,15 +1,17 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { UserCog, Plus, X, Shield, Activity, Settings, Trash2, Edit3, Download, Cpu, Wifi, Server, CheckCircle, Power, Users, ArrowUp, ArrowDown, Camera, UserCheck, UserX, ScanFace, Check, Filter, ShieldAlert, ShieldCheck, Lock } from 'lucide-react';
+import { UserCog, Plus, X, Shield, Activity, Settings, Trash2, Edit3, Download, Cpu, Wifi, Server, CheckCircle, Power, Users, ArrowUp, ArrowDown, Camera, UserCheck, UserX, ScanFace, Check, Filter, ShieldAlert, ShieldCheck, Lock, KeyRound, Copy, FileCheck } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { classColors } from '../data/mockData';
 import useProfiles from '../hooks/useProfiles';
-import useAuditLogs from '../hooks/useAuditLogs';
 import useAiModels from '../hooks/useAiModels';
 import useStudents from '../hooks/useStudents';
 import useEnrolledFaces from '../hooks/useEnrolledFaces';
 import useYears from '../hooks/useYears';
 import useClassSections from '../hooks/useClassSections';
+import AdminConsents from './AdminConsents';
+import AdminExports from './AdminExports';
+import AdminAuditLogs from './AdminAuditLogs';
 import { supabase } from '../lib/supabase';
 import { useToast } from '../components/Toast';
 import { apiUrl, aiUrl } from '../lib/api';
@@ -71,7 +73,7 @@ const readDigestRunResult = (d) => {
 export default function AdminPanel() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryTab = searchParams.get('tab');
-  const tab = ['users', 'settings', 'logs', 'ai', 'faces'].includes(queryTab) ? queryTab : 'users';
+  const tab = ['users', 'consents', 'exports', 'settings', 'logs', 'ai', 'faces'].includes(queryTab) ? queryTab : 'users';
 
   const handleTabClick = (newTab) => {
     setSearchParams(previous => {
@@ -81,14 +83,12 @@ export default function AdminPanel() {
     });
   };
   const [showModal, setShowModal] = useState(false);
-  const [logFilter, setLogFilter] = useState('all');
 
   // Toast
   const toast = useToast();
 
   // Pagination
   const [userPage, setUserPage] = useState(1);
-  const [logPage, setLogPage] = useState(1);
 
   // Sorting
   const [sortCol, setSortCol] = useState(null);
@@ -110,8 +110,30 @@ export default function AdminPanel() {
   const [userToDelete, setUserToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Reset password confirmation state (User Management tab)
+  const [userToReset, setUserToReset] = useState(null);
+  const [resetting, setResetting] = useState(false);
+
+  // Temporary password dialog, shared by the reset flow and the Add User
+  // flow: { name, password }. Shown once per issued password.
+  const [tempPasswordDialog, setTempPasswordDialog] = useState(null);
+  const [copyPasswordState, setCopyPasswordState] = useState('idle');
+
+  // F8 leaver controls: deactivate / reactivate an account. The deactivate
+  // dialog holds the target user and, after a 409, the homeroom classes the
+  // server says must be handed over (one reassignment select per class).
+  const [deactivateDialog, setDeactivateDialog] = useState(null); // { user, classes: [] }
+  const [reassignSelections, setReassignSelections] = useState({}); // { [classId]: teacherId | null }
+  const [reactivateUser, setReactivateUser] = useState(null);
+  // One in-flight flag for both status changes; the two dialogs never open
+  // at the same time.
+  const [statusBusy, setStatusBusy] = useState(false);
+
   // User Management filter
   const [roleFilter, setRoleFilter] = useState('all');
+  // F7: users search box next to the role filter. Matches full name, email
+  // or phone, case-insensitive; empty (or blank) means no filtering.
+  const [userSearch, setUserSearch] = useState('');
 
   // Face Registration state
   const [faceYearFilter, setFaceYearFilter] = useState('all');
@@ -149,7 +171,10 @@ export default function AdminPanel() {
   // --- Supabase-backed data ---
   const profilesArgs = roleFilter === 'all' ? {} : { role: roleFilter };
   const { profiles, loading: profilesLoading, error: profilesError, refresh: refreshProfiles } = useProfiles(profilesArgs);
-  const { logs: auditLogsData, loading: logsLoading, error: logsError } = useAuditLogs({ limit: 100 });
+  // F8: separate teacher list for the deactivate dialog's homeroom
+  // reassignment selects (all active teachers plus None). Kept apart from
+  // the table list above, which the role filter narrows.
+  const { profiles: teacherProfiles } = useProfiles({ role: 'teacher' });
   const { models: aiModels, loading: modelsLoading, error: modelsError } = useAiModels();
   const { students: studentList, loading: studentsLoading, error: studentsError } = useStudents();
   // Real year / class lists for the Face Registration filters (P7): the old
@@ -277,10 +302,18 @@ export default function AdminPanel() {
 
   const consentStatusFor = (studentId) => consentMap[studentId] || 'pending';
 
-  // --- Audit log filtering (client-side on target_type) ---
-  const filteredLogs = logFilter === 'all'
-    ? auditLogsData
-    : auditLogsData.filter(l => (l.target_type || '').toLowerCase() === logFilter);
+  // F7: user search, applied before the sort so the two compose. The role
+  // filter has already narrowed `profiles` server-side by this point.
+  const searchedUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return profiles;
+    return profiles.filter((u) => {
+      const name = (u.full_name || '').toLowerCase();
+      const email = (u.email || '').toLowerCase();
+      const phone = (u.phone || '').toLowerCase();
+      return name.includes(q) || email.includes(q) || phone.includes(q);
+    });
+  }, [profiles, userSearch]);
 
   // Sort users
   const handleSort = (col) => {
@@ -293,7 +326,7 @@ export default function AdminPanel() {
     setUserPage(1);
   };
 
-  const sortedUsers = [...profiles].sort((a, b) => {
+  const sortedUsers = [...searchedUsers].sort((a, b) => {
     if (!sortCol) return 0;
     const aVal = (a[sortCol] || '').toString().toLowerCase();
     const bVal = (b[sortCol] || '').toString().toLowerCase();
@@ -306,14 +339,11 @@ export default function AdminPanel() {
   const totalUserPages = Math.ceil(sortedUsers.length / PER_PAGE);
   const paginatedUsers = sortedUsers.slice((userPage - 1) * PER_PAGE, userPage * PER_PAGE);
 
-  // Paginate logs
-  const totalLogPages = Math.ceil(filteredLogs.length / PER_PAGE);
-  const paginatedLogs = filteredLogs.slice((logPage - 1) * PER_PAGE, logPage * PER_PAGE);
-
-  // Reset log page when filter changes
-  const handleLogFilter = (f) => {
-    setLogFilter(f);
-    setLogPage(1);
+  // F7: typing in the search box restarts the pagination, same as the role
+  // filter does.
+  const handleSearchChange = (value) => {
+    setUserSearch(value);
+    setUserPage(1);
   };
 
   const handleRoleFilter = (r) => {
@@ -428,16 +458,15 @@ export default function AdminPanel() {
         }
 
         // The server creates the account straight away and returns the password
-        // it generated, if it generated one. Surface it so the admin can hand
-        // it to the user.
+        // it generated, if it generated one. Surface it in the shared
+        // "Temporary password" dialog so the admin can hand it to the user.
         const created = await res.json().catch(() => null);
         const tempPassword = created?.temporary_password;
-        toast(
-          tempPassword
-            ? `User created. Temporary password: ${tempPassword}. Hand it to the user; they change it after signing in.`
-            : `User created for ${payload.email}.`,
-          'success'
-        );
+        toast('User created', 'success');
+        if (tempPassword) {
+          setCopyPasswordState('idle');
+          setTempPasswordDialog({ name: payload.full_name, password: tempPassword });
+        }
         setShowModal(false);
         resetForm();
         refreshProfiles();
@@ -514,6 +543,202 @@ export default function AdminPanel() {
       console.error('admin user delete failed', err);
       toast('Could not reach the server. Is the API running?', 'error');
       setDeleting(false);
+    }
+  };
+
+  // --- F8 leaver controls: deactivate / reactivate an account ------------
+  // Deactivation keeps every record; the leaver just cannot sign in any
+  // more. When a teacher still owns homeroom classes the status route
+  // answers 409 with the class list and the dialog grows one reassignment
+  // select per class; the next press re-sends the PATCH with the reassign
+  // map. On the live database (migration 0024 not yet applied) the route
+  // answers 500 and the server's error text is toasted.
+  const handleOpenDeactivate = (u) => {
+    setReassignSelections({});
+    setDeactivateDialog({ user: u, classes: [] });
+  };
+
+  const handleCancelDeactivate = () => {
+    if (statusBusy) return;
+    setDeactivateDialog(null);
+    setReassignSelections({});
+  };
+
+  const handleReassignChange = (classId, value) => {
+    setReassignSelections(prev => ({ ...prev, [classId]: value || null }));
+  };
+
+  const handleConfirmDeactivate = async () => {
+    const dialog = deactivateDialog;
+    if (!dialog) return;
+    if (!session?.access_token) {
+      toast('You must be signed in as an admin to do that.', 'error');
+      return;
+    }
+
+    setStatusBusy(true);
+    try {
+      const payload = { is_active: false };
+      if (dialog.classes.length > 0) {
+        payload.reassign = {};
+        for (const c of dialog.classes) {
+          payload.reassign[c.id] = reassignSelections[c.id] ?? null;
+        }
+      }
+
+      const res = await fetch(apiUrl(`/api/admin/users/${dialog.user.id}/status`), {
+        method: 'PATCH',
+        headers: apiHeaders(),
+        body: JSON.stringify(payload),
+      });
+
+      if (res.status === 409) {
+        // The teacher still owns classes: grow the dialog with one select
+        // per class and let the admin pick before re-sending.
+        const body = await res.json().catch(() => null);
+        setDeactivateDialog({
+          user: dialog.user,
+          classes: Array.isArray(body?.classes) ? body.classes : [],
+        });
+        setStatusBusy(false);
+        return;
+      }
+
+      if (!res.ok) {
+        const msg = await parseApiError(res);
+        toast(msg, 'error');
+        setStatusBusy(false);
+        return;
+      }
+
+      // End the leaver's session: no token in the body, answer ignored.
+      fetch(apiUrl(`/api/admin/users/${dialog.user.id}/signout`), {
+        method: 'POST',
+        headers: apiHeaders(),
+      }).catch(() => { /* best effort */ });
+
+      toast(`Deactivated ${dialog.user.full_name || 'user'}`, 'success');
+      setDeactivateDialog(null);
+      setReassignSelections({});
+      setStatusBusy(false);
+      refreshProfiles();
+    } catch (err) {
+      console.error('admin user deactivate failed', err);
+      toast('Could not reach the server. Is the API running?', 'error');
+      setStatusBusy(false);
+    }
+  };
+
+  const handleOpenReactivate = (u) => {
+    setReactivateUser(u);
+  };
+
+  const handleCancelReactivate = () => {
+    if (statusBusy) return;
+    setReactivateUser(null);
+  };
+
+  const handleConfirmReactivate = async () => {
+    const target = reactivateUser;
+    if (!target) return;
+    if (!session?.access_token) {
+      toast('You must be signed in as an admin to do that.', 'error');
+      return;
+    }
+
+    setStatusBusy(true);
+    try {
+      const res = await fetch(apiUrl(`/api/admin/users/${target.id}/status`), {
+        method: 'PATCH',
+        headers: apiHeaders(),
+        body: JSON.stringify({ is_active: true }),
+      });
+
+      if (!res.ok) {
+        const msg = await parseApiError(res);
+        toast(msg, 'error');
+        setStatusBusy(false);
+        return;
+      }
+
+      toast(`Reactivated ${target.full_name || 'user'}`, 'success');
+      setReactivateUser(null);
+      setStatusBusy(false);
+      refreshProfiles();
+    } catch (err) {
+      console.error('admin user reactivate failed', err);
+      toast('Could not reach the server. Is the API running?', 'error');
+      setStatusBusy(false);
+    }
+  };
+
+  // Reset password: confirm dialog, then POST /api/admin/users/:id/password
+  // with no body so the server generates the temporary password.
+  const handleOpenResetPassword = (u) => {
+    setUserToReset(u);
+  };
+
+  const handleCancelResetPassword = () => {
+    if (resetting) return;
+    setUserToReset(null);
+  };
+
+  const handleConfirmResetPassword = async () => {
+    if (!userToReset) return;
+    if (!session?.access_token) {
+      toast('You must be signed in as an admin to do that.', 'error');
+      return;
+    }
+
+    setResetting(true);
+    try {
+      const res = await fetch(apiUrl(`/api/admin/users/${userToReset.id}/password`), {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({}),
+      });
+
+      if (!res.ok) {
+        const msg = await parseApiError(res);
+        toast(msg, 'error');
+        setResetting(false);
+        return;
+      }
+
+      const body = await res.json().catch(() => null);
+      const newPassword = body?.temporary_password;
+      if (!newPassword) {
+        toast('Password reset succeeded but the server did not return a password.', 'error');
+        setResetting(false);
+        return;
+      }
+
+      const resetName = userToReset.full_name || 'user';
+      setResetting(false);
+      setUserToReset(null);
+      setCopyPasswordState('idle');
+      setTempPasswordDialog({ name: resetName, password: newPassword });
+    } catch (err) {
+      console.error('admin user password reset failed', err);
+      toast('Could not reach the server. Is the API running?', 'error');
+      setResetting(false);
+    }
+  };
+
+  // Temporary password dialog copy button (same clipboard pattern as the
+  // Students page's temporary-password copy).
+  const handleCloseTempPassword = () => {
+    setTempPasswordDialog(null);
+    setCopyPasswordState('idle');
+  };
+
+  const handleCopyTempPassword = async () => {
+    if (!tempPasswordDialog?.password) return;
+    try {
+      await navigator.clipboard.writeText(tempPasswordDialog.password);
+      setCopyPasswordState('copied');
+    } catch {
+      setCopyPasswordState('failed');
     }
   };
 
@@ -811,6 +1036,10 @@ export default function AdminPanel() {
   const [digestConfirmOpen, setDigestConfirmOpen] = useState(false);
   const [digestRunning, setDigestRunning] = useState(false);
   const [digestResult, setDigestResult] = useState(null);
+  // F9: sending-status light under the Parent absence emails line, same
+  // logic as the AdminExports card. status 'loading' | 'ok' | 'failed';
+  // mode is the GET /api/digest/mode answer ('smtp' = real sending).
+  const [digestLight, setDigestLight] = useState({ status: 'loading', mode: null });
 
   useEffect(() => {
     // loading starts true and the effect runs once — no synchronous resets
@@ -848,6 +1077,28 @@ export default function AdminPanel() {
       });
     return () => { cancelled = true; };
   }, []);
+
+  // F9: read the sending mode once the session token is known, so the
+  // System Settings light tells the truth about real vs practice sending.
+  // All setStates run inside the async callbacks (never in the effect body)
+  // and the cancelled flag drops a late response after unmount.
+  useEffect(() => {
+    let cancelled = false;
+    const token = session?.access_token;
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    fetch(apiUrl('/api/digest/mode'), { headers })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (cancelled) return;
+        if (d && typeof d.mode === 'string') setDigestLight({ status: 'ok', mode: d.mode });
+        else setDigestLight({ status: 'failed', mode: null });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDigestLight({ status: 'failed', mode: null });
+      });
+    return () => { cancelled = true; };
+  }, [session?.access_token]);
 
   const handleSaveSettings = async () => {
     if (!session?.access_token) {
@@ -953,13 +1204,9 @@ export default function AdminPanel() {
     return `${Math.floor(secs)}s`;
   };
 
-  // Latest deployed model's accuracy for the overview card (useAiModels
-  // orders by deployed_at desc, so models[0] is the newest). The table
-  // column is `accuracy` and already holds a percent (e.g. 95.50).
-  const latestAccuracy = aiModels.length > 0 && aiModels[0].accuracy != null
-    ? Math.round(Number(aiModels[0].accuracy) * 100) / 100
-    : null;
-  const latestAccuracyLabel = latestAccuracy != null ? `${latestAccuracy}%` : '—';
+  // F10: the stored ai_models accuracy figure has no measured basis, so the
+  // overview card no longer quotes it; it says so instead. The AI tab's
+  // per-model rows and the chart still show the stored numbers for reference.
 
   // 'Model Accuracy Over Time' series built from the real ai_models rows:
   // x = deployed date, y = accuracy. Oldest first so the line reads left to
@@ -996,11 +1243,33 @@ export default function AdminPanel() {
     ? aiProcDetail.autorestartEnabled
     : Boolean(settingsForm.autorestart_ai);
 
+  // F9 light: green only for the real sending modes, yellow for practice
+  // mode, red when the status could not be read at all (same wording and
+  // defaults as the AdminExports card).
+  let digestLightKind = 'yellow';
+  let digestLightText = 'Practice mode: emails are only logged';
+  if (digestLight.status === 'loading') {
+    digestLightText = 'Checking the sending status';
+  } else if (digestLight.status === 'failed') {
+    digestLightKind = 'red';
+    digestLightText = 'Could not read the sending status.';
+  } else if (digestLight.mode === 'smtp' || digestLight.mode === 'live') {
+    digestLightKind = 'green';
+    digestLightText = 'Emails are really sending';
+  }
+
+  // F8: homeroom candidates for the deactivate dialog's selects: every
+  // active teacher except the one being deactivated (the status route
+  // rejects them as a replacement), plus None in each select.
+  const reassignCandidates = deactivateDialog
+    ? teacherProfiles.filter(t => t.is_active !== false && t.id !== deactivateDialog.user.id)
+    : [];
+
   const overviewStats = [
     { label: 'Total Users', value: profiles.length, icon: Users, variant: 's-blue', tape: 'tl' },
     { label: 'Active Cameras', value: aiProcRunning ? 1 : 0, icon: Wifi, variant: 's-green', tape: 'tr' },
     { label: 'System Uptime', value: serverOnline === false ? 'Offline' : formatUptime(uptimeSeconds), icon: Server, variant: 's-yellow', tape: 'bl' },
-    { label: 'AI Accuracy', value: latestAccuracyLabel, icon: Cpu, variant: 's-orange', tape: 'br' },
+    { label: 'AI Accuracy', value: 'Not measured', sub: 'The stored figure has no measured basis', wordValue: true, icon: Cpu, variant: 's-orange', tape: 'br' },
   ];
 
   // parent has no dedicated badge style; badge-info (blue, index.css) keeps it
@@ -1009,12 +1278,8 @@ export default function AdminPanel() {
   const avatarColors = ['r', 'y', 'g', 'o', 'k'];
 
   // --- formatters ---
-  const formatTimestamp = (iso) => {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-  };
+  // (formatTimestamp went with the old logs tab; the audit screen formats
+  // its own timestamps.)
 
   const formatDate = (iso) => {
     if (!iso) return '—';
@@ -1039,7 +1304,11 @@ export default function AdminPanel() {
           <div key={i} className={`stat-card ${s.variant} reveal reveal-${(i % 5) + 1}`}>
             <span className={`tape ${s.tape}`} />
             <div className="icon-box"><s.icon size={22} /></div>
-            <div className="stat-info"><h3>{s.value}</h3><p>{s.label}</p></div>
+            <div className="stat-info">
+              <h3 className={s.wordValue ? 'admin-stat-word' : undefined}>{s.value}</h3>
+              {s.sub && <span className="admin-stat-sub">{s.sub}</span>}
+              <p>{s.label}</p>
+            </div>
           </div>
         ))}
       </div>
@@ -1048,6 +1317,8 @@ export default function AdminPanel() {
       <div className="admin-tabs">
         {[
           { key: 'users', label: 'User Management', icon: UserCog, color: 'r' },
+          { key: 'consents', label: 'Consents', icon: FileCheck, color: 'o' },
+          { key: 'exports', label: 'Exports', icon: Download, color: 'b' },
           { key: 'settings', label: 'System Settings', icon: Settings, color: 'b' },
           { key: 'logs', label: 'Audit Logs', icon: Activity, color: 'g' },
           { key: 'ai', label: 'AI Model Status', icon: Shield, color: 'o' },
@@ -1072,6 +1343,18 @@ export default function AdminPanel() {
               <h2>Users</h2>
             </div>
             <div className="admin-users-header-controls">
+              {/* F7: search filters the loaded list by name, email or phone;
+                  it composes with the role filter and the sort. */}
+              <div className="admin-search-group">
+                <label htmlFor="admin-user-search">Search users</label>
+                <input
+                  id="admin-user-search"
+                  type="text"
+                  placeholder="Name, email or phone"
+                  value={userSearch}
+                  onChange={e => handleSearchChange(e.target.value)}
+                />
+              </div>
               <div className="face-filter-group">
                 <Filter size={16} />
                 <select value={roleFilter} onChange={e => handleRoleFilter(e.target.value)}>
@@ -1087,7 +1370,7 @@ export default function AdminPanel() {
             </div>
           </div>
           {profilesLoading ? (
-            <SkeletonTable rows={6} cols={5} />
+            <SkeletonTable rows={6} cols={6} />
           ) : profilesError ? (
             <div className="empty-state admin-empty">Could not load users. Please try again.</div>
           ) : (
@@ -1102,6 +1385,7 @@ export default function AdminPanel() {
                 <tr>
                   <th className="sortable" onClick={() => handleSort('full_name')}>User {renderSortIcon('full_name')}</th>
                   <th className="sortable" onClick={() => handleSort('role')}>Role {renderSortIcon('role')}</th>
+                  <th>Status</th>
                   <th>Phone</th>
                   <th>Email</th>
                   {isAdmin && <th>Actions</th>}
@@ -1109,7 +1393,7 @@ export default function AdminPanel() {
               </thead>
               <tbody>
                 {paginatedUsers.length === 0 ? (
-                  <tr><td colSpan={isAdmin ? 5 : 4} className="empty-state">No results found.</td></tr>
+                  <tr><td colSpan={isAdmin ? 6 : 5} className="empty-state">No users match.</td></tr>
                 ) : (
                   paginatedUsers.map((u, i) => (
                     <tr key={u.id}>
@@ -1120,10 +1404,30 @@ export default function AdminPanel() {
                           ) : (
                             <div className={`avatar ${avatarColors[i % avatarColors.length]}`}>{getInitials(u.full_name)}</div>
                           )}
-                          {u.full_name || '—'}
+                          <span className="admin-user-name-stack">
+                            {u.full_name || '—'}
+                            {u.role === 'parent' && (() => {
+                              const children = Array.isArray(u.children) ? u.children : [];
+                              return children.length === 0 ? (
+                                <span className="admin-user-children-none">No child linked</span>
+                              ) : (
+                                <span className="admin-user-children">
+                                  Parent of: {children.map(child => `${child.full_name} (${child.year}${child.class_name ? ` ${child.class_name}` : ''})`).join(', ')}
+                                </span>
+                              );
+                            })()}
+                          </span>
                         </div>
                       </td>
                       <td><span className={`badge ${roleBadge[u.role] || 'badge-teacher'}`}>{(u.role || '').charAt(0).toUpperCase() + (u.role || '').slice(1)}</span></td>
+                      {/* F8: account status; the is_active field is missing on
+                          databases without migration 0024, which counts as
+                          active (same fallback the status route applies). */}
+                      <td>
+                        <span className={`badge ${u.is_active === false ? 'admin-badge-inactive' : 'admin-badge-active'}`}>
+                          {u.is_active === false ? 'Deactivated' : 'Active'}
+                        </span>
+                      </td>
                       <td className="mono">{u.phone || '—'}</td>
                       <td className="mono admin-cell-email">{u.email || '—'}</td>
                       {isAdmin && (
@@ -1136,6 +1440,13 @@ export default function AdminPanel() {
                             >
                               <Edit3 size={14} />
                             </button>
+                            <button
+                              className="btn btn-outline admin-btn-nowrap"
+                              onClick={() => handleOpenResetPassword(u)}
+                              aria-label={`Reset password for ${u.full_name || 'user'}`}
+                            >
+                              <KeyRound size={14} /> Reset password
+                            </button>
                             {authUser?.id !== u.id && (
                               <button
                                 className="btn btn-danger btn-icon"
@@ -1145,6 +1456,23 @@ export default function AdminPanel() {
                                 <Trash2 size={14} />
                               </button>
                             )}
+                            {/* F8: leaver controls, never on the admin's own
+                                row (the status route rejects self changes). */}
+                            {authUser?.id !== u.id && (u.is_active === false ? (
+                              <button
+                                className="btn btn-outline admin-btn-nowrap"
+                                onClick={() => handleOpenReactivate(u)}
+                              >
+                                <Power size={14} /> Reactivate
+                              </button>
+                            ) : (
+                              <button
+                                className="btn btn-danger admin-btn-nowrap"
+                                onClick={() => handleOpenDeactivate(u)}
+                              >
+                                <Power size={14} /> Deactivate
+                              </button>
+                            ))}
                           </div>
                         </td>
                       )}
@@ -1280,6 +1608,13 @@ export default function AdminPanel() {
                       />
                       <span>Parent absence emails</span>
                     </label>
+                    {/* F9: sending-status light, same logic and wording as
+                        the AdminExports card (green = real sending, yellow
+                        = practice mode, red = status unreadable). */}
+                    <p className="admin-digest-light" role="status">
+                      <span className={`admin-digest-dot is-${digestLightKind}`} aria-hidden="true" />
+                      {digestLightText}
+                    </p>
                     <p className="admin-check-note">
                       Each school day at the send time, every parent linked to
                       an absent child gets one email listing that day's
@@ -1348,7 +1683,8 @@ export default function AdminPanel() {
         </div>
       )}
 
-      {/* LOGS TAB */}
+      {/* LOGS TAB: the client-side list moved to its own screen (S3),
+          which fetches GET /api/admin/audit-logs itself. */}
       {tab === 'logs' && !isAdmin && (
         <div className="card admin-card admin-locked-card">
           <span className="tape bl" />
@@ -1362,72 +1698,7 @@ export default function AdminPanel() {
           </div>
         </div>
       )}
-      {tab === 'logs' && isAdmin && (
-        <div className="card admin-card admin-logs-card">
-          <span className="tape bl" />
-          <div className="card-header">
-            <div>
-              <h2>Audit Logs</h2>
-            </div>
-            <div className="log-filters">
-              {['all', 'system', 'user', 'attendance'].map(f => (
-                <button key={f} className={`btn btn-sm ${logFilter === f ? 'btn-primary' : 'btn-outline'}`} onClick={() => handleLogFilter(f)}>
-                  {f.charAt(0).toUpperCase() + f.slice(1)}
-                </button>
-              ))}
-            </div>
-          </div>
-          {logsLoading ? (
-            <div className="admin-loading-block">
-              <div className="skeleton-line w-40" />
-              <div className="skeleton-line w-60" />
-              <div className="skeleton-line w-30" />
-              <div className="skeleton-line w-60" />
-              <div className="skeleton-line w-40" />
-            </div>
-          ) : logsError ? (
-            <div className="empty-state admin-empty">Could not load audit logs. Please try again.</div>
-          ) : paginatedLogs.length === 0 ? (
-            <div className="empty-state admin-empty">No results found.</div>
-          ) : (
-            <ul className="admin-timeline">
-              {paginatedLogs.map((log, i) => {
-                const actorName = log.actor?.full_name || 'System';
-                const targetLabel = log.target_type
-                  ? `${log.target_type}${log.target_id ? ` #${String(log.target_id).slice(0, 8)}` : ''}`
-                  : '';
-                const typeKey = (log.target_type || 'system').toLowerCase();
-                return (
-                  <li key={log.id} className={`admin-timeline-item type-${typeKey}`}>
-                    <span className="timeline-dot" />
-                    <div className="timeline-time mono">{formatTimestamp(log.created_at)}</div>
-                    <div className="timeline-body">
-                      <div className="timeline-head">
-                        <div className="admin-user-cell">
-                          <div className={`avatar ${avatarColors[i % avatarColors.length]}`}>{getInitials(actorName)}</div>
-                          <strong>{actorName}</strong>
-                        </div>
-                        {log.target_type && (
-                          <span className={`badge badge-log-${typeKey}`}>{log.target_type.charAt(0).toUpperCase() + log.target_type.slice(1)}</span>
-                        )}
-                      </div>
-                      <p className="timeline-action">
-                        {log.action}{targetLabel ? <span className="mono admin-log-target"> &bull; {targetLabel}</span> : null}
-                      </p>
-                      {log.metadata && Object.keys(log.metadata).length > 0 && (
-                        <pre className="admin-log-metadata mono">{JSON.stringify(log.metadata, null, 0)}</pre>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {!logsLoading && !logsError && totalLogPages > 1 && (
-            <Pagination currentPage={logPage} totalPages={totalLogPages} onPageChange={setLogPage} />
-          )}
-        </div>
-      )}
+      {tab === 'logs' && isAdmin && <AdminAuditLogs />}
 
       {/* AI TAB */}
       {tab === 'ai' && !isAdmin && (
@@ -1775,6 +2046,14 @@ export default function AdminPanel() {
         </div>
       )}
 
+      {/* CONSENTS TAB: the consent chase lists live on their own screen
+          (S2), which fetches GET /api/admin/consents itself. */}
+      {tab === 'consents' && <AdminConsents />}
+
+      {/* EXPORTS TAB: the CSV/JSON downloads and the sending-status card
+          live on their own screen (S4). */}
+      {tab === 'exports' && <AdminExports />}
+
       {/* ADD / EDIT USER MODAL */}
       {showModal && (
         <div className="modal-overlay user-form-modal" onClick={handleCloseModal}>
@@ -1880,6 +2159,57 @@ export default function AdminPanel() {
         </div>
       )}
 
+      {/* RESET PASSWORD CONFIRMATION: same compact dialog pattern as the
+          delete-user dialog (user-delete-message is reused for the identical
+          message typography). The admin may reset any account, including
+          their own, so there is no self-check here. */}
+      {userToReset && (
+        <div className="modal-overlay user-reset-modal" onClick={handleCancelResetPassword}>
+          <div className="modal user-reset-modal-card" onClick={e => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <h2>Reset password</h2>
+              <button className="modal-close-btn" onClick={handleCancelResetPassword} disabled={resetting}><X size={20} /></button>
+            </div>
+            <p className="user-delete-message">
+              Set a new temporary password for <strong>{userToReset.full_name || 'this user'}</strong>? The old password stops working at once.
+            </p>
+            <div className="admin-modal-footer">
+              <button className="btn btn-outline" onClick={handleCancelResetPassword} disabled={resetting}>Cancel</button>
+              <button className="btn btn-primary" onClick={handleConfirmResetPassword} disabled={resetting}>
+                {resetting ? 'Resetting...' : 'Reset password'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TEMPORARY PASSWORD DIALOG: shared by the reset-password flow and the
+          Add User flow. Shown once per issued password; the password sits in
+          the mono font with a Copy button (same clipboard pattern as the
+          Students page's temporary-password copy). */}
+      {tempPasswordDialog && (
+        <div className="modal-overlay user-temp-password-modal">
+          <div className="modal user-temp-password-modal-card" onClick={e => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <h2>Temporary password</h2>
+              <button className="modal-close-btn" onClick={handleCloseTempPassword}><X size={20} /></button>
+            </div>
+            <p className="user-delete-message">
+              Temporary password for <strong>{tempPasswordDialog.name}</strong>. Hand it to the user; it is shown only once.
+            </p>
+            <div className="admin-temp-password-row">
+              <code className="admin-temp-password mono">{tempPasswordDialog.password}</code>
+              <button type="button" className="btn btn-outline" onClick={handleCopyTempPassword}>
+                <Copy size={14} /> {copyPasswordState === 'copied' ? 'Copied' : copyPasswordState === 'failed' ? 'Copy unavailable' : 'Copy'}
+              </button>
+            </div>
+            <div className="admin-modal-footer">
+              <button className="btn btn-primary" onClick={handleCloseTempPassword}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* RUN DIGEST CONFIRMATION — same compact dialog pattern as the
           delete-user dialog (user-delete-message is reused for the identical
           message typography); it guards POST /api/digest/run, which sends
@@ -1900,6 +2230,72 @@ export default function AdminPanel() {
               <button className="btn btn-outline" onClick={handleCancelDigestRun} disabled={digestRunning}>Cancel</button>
               <button className="btn btn-green" onClick={handleRunDigest} disabled={digestRunning}>
                 {digestRunning ? 'Running...' : 'Run Digest'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DEACTIVATE DIALOG (F8): first press tries the plain PATCH; when the
+          server answers 409 the dialog grows one homeroom line per class
+          and the next press re-sends with the reassign map. Same compact
+          dialog pattern as the delete-user dialog. */}
+      {deactivateDialog && (
+        <div className="modal-overlay user-deactivate-modal" onClick={handleCancelDeactivate}>
+          <div className="modal user-delete-modal-card" onClick={e => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <h2>Deactivate {deactivateDialog.user.full_name || 'this user'}?</h2>
+              <button className="modal-close-btn" onClick={handleCancelDeactivate} disabled={statusBusy}><X size={20} /></button>
+            </div>
+            <p className="user-delete-message">
+              Their records stay. They cannot sign in from now on.
+            </p>
+            {deactivateDialog.classes.length > 0 && (
+              <div className="admin-reassign-block">
+                <p className="admin-reassign-title">New homeroom teacher</p>
+                <div className="admin-reassign-list">
+                  {deactivateDialog.classes.map(c => (
+                    <div key={c.id} className="admin-reassign-row">
+                      <label htmlFor={`admin-reassign-${c.id}`}>Year {c.year_num} {c.name}</label>
+                      <select
+                        id={`admin-reassign-${c.id}`}
+                        aria-label={`New homeroom teacher for Year ${c.year_num} ${c.name}`}
+                        value={reassignSelections[c.id] ?? ''}
+                        onChange={e => handleReassignChange(c.id, e.target.value)}
+                        disabled={statusBusy}
+                      >
+                        <option value="">None</option>
+                        {reassignCandidates.map(t => (
+                          <option key={t.id} value={t.id}>{t.full_name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="admin-modal-footer">
+              <button className="btn btn-outline" onClick={handleCancelDeactivate} disabled={statusBusy}>Cancel</button>
+              <button className="btn btn-danger" onClick={handleConfirmDeactivate} disabled={statusBusy}>
+                {statusBusy ? 'Deactivating...' : 'Deactivate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REACTIVATE CONFIRMATION (F8): same compact dialog pattern. */}
+      {reactivateUser && (
+        <div className="modal-overlay user-reactivate-modal" onClick={handleCancelReactivate}>
+          <div className="modal user-delete-modal-card" onClick={e => e.stopPropagation()}>
+            <div className="admin-modal-header">
+              <h2>Reactivate {reactivateUser.full_name || 'this user'}?</h2>
+              <button className="modal-close-btn" onClick={handleCancelReactivate} disabled={statusBusy}><X size={20} /></button>
+            </div>
+            <div className="admin-modal-footer">
+              <button className="btn btn-outline" onClick={handleCancelReactivate} disabled={statusBusy}>Cancel</button>
+              <button className="btn btn-green" onClick={handleConfirmReactivate} disabled={statusBusy}>
+                {statusBusy ? 'Reactivating...' : 'Reactivate'}
               </button>
             </div>
           </div>

@@ -1,0 +1,247 @@
+/* ============================================================
+   ADMIN AUDIT TRAIL PAGE
+   Globals (page-header, page-subtitle, word, btn, avatar,
+   empty-state, mono) live in index.css and are used as-is.
+   Every rule here is scoped with .adminaudit-.
+   ============================================================ */
+
+.adminaudit-page {
+  position: relative;
+  padding-bottom: 48px;
+}
+
+/* === HEADER ============================================== */
+.adminaudit-page .page-subtitle {
+  font: 400 19px/1.5 var(--body);
+  color: var(--ink-soft);
+  margin-top: 9px;
+  max-width: 720px;
+}
+
+.adminaudit-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* === CARD (rectangle, rounded corners, no clip-path) ====== */
+.adminaudit-card {
+  background: var(--paper-light);
+  padding: 26px 30px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-paper);
+  margin-bottom: 26px;
+}
+
+/* === FILTER ROW ========================================== */
+.adminaudit-filters {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-bottom: 16px;
+  border-bottom: 2px dotted rgba(31, 26, 18, 0.22);
+}
+
+.adminaudit-dates {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.adminaudit-date-label {
+  font-family: var(--accent);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.adminaudit-date-input {
+  padding: 7px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background: var(--paper-light);
+  font-family: var(--mono);
+  font-size: 15px;
+  color: var(--ink);
+}
+.adminaudit-date-input:focus { background: var(--yellow); }
+
+.adminaudit-search {
+  padding: 7px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background: var(--paper-light);
+  font-family: var(--body);
+  font-size: 16px;
+  color: var(--ink);
+  min-width: 220px;
+}
+.adminaudit-search::placeholder { color: var(--ink-faint); font-style: italic; }
+.adminaudit-search:focus { background: var(--yellow); }
+
+.adminaudit-type-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adminaudit-filters .btn {
+  font-size: 14px;
+  padding: 6px 14px;
+}
+
+/* === ERROR LINE ========================================== */
+.adminaudit-error {
+  font-family: var(--body);
+  font-weight: 700;
+  color: var(--red);
+  margin: 14px 0 0;
+}
+
+/* === LOADING AND EMPTY STATE ============================= */
+.adminaudit-loading {
+  text-align: center;
+  padding: 40px 16px;
+  font-family: var(--accent);
+  font-size: 22px;
+  color: var(--ink-faint);
+}
+
+.adminaudit-empty {
+  padding: 40px 16px;
+}
+
+/* === TIMELINE (look of the AdminPanel Logs tab) ========== */
+.adminaudit-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 22px;
+  position: relative;
+}
+.adminaudit-timeline::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 8px;
+  bottom: 8px;
+  width: 0;
+  border-left: 2px dashed rgba(31, 26, 18, 0.3);
+}
+
+.adminaudit-item {
+  position: relative;
+  padding: 14px 0 14px 18px;
+  border-bottom: 1px dotted rgba(31, 26, 18, 0.22);
+}
+.adminaudit-item:last-child { border-bottom: none; }
+
+.adminaudit-dot {
+  position: absolute;
+  left: -22px;
+  top: 18px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--blue);
+  border: 2px solid var(--ink);
+}
+.adminaudit-item.type-system .adminaudit-dot     { background: var(--blue); }
+.adminaudit-item.type-user .adminaudit-dot       { background: var(--orange); }
+.adminaudit-item.type-attendance .adminaudit-dot { background: var(--green); }
+.adminaudit-item.type-student .adminaudit-dot    { background: var(--yellow); }
+
+.adminaudit-time {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-soft);
+  letter-spacing: 0.02em;
+  margin-bottom: 4px;
+}
+
+.adminaudit-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.adminaudit-actor {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.adminaudit-actor strong {
+  font-family: var(--body);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.adminaudit-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-family: var(--body);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--paper-light);
+}
+.adminaudit-badge-system     { background: var(--blue); }
+.adminaudit-badge-user       { background: var(--orange); }
+.adminaudit-badge-attendance { background: var(--green); }
+.adminaudit-badge-student    { background: var(--yellow); color: var(--ink); }
+
+.adminaudit-action {
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink);
+  margin: 0;
+  line-height: 1.45;
+}
+
+.adminaudit-target {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.adminaudit-metadata {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 8px 0 0;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* === PAGINATION ========================================== */
+.adminaudit-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.adminaudit-page-label {
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink-soft);
+}
+
+/* === NARROW SCREENS ====================================== */
+@media (max-width: 640px) {
+  .adminaudit-card { padding: 20px 16px; }
+  .adminaudit-page .page-subtitle { font-size: 17px; }
+  .adminaudit-search { min-width: 0; width: 100%; }
+  .adminaudit-filters .btn { flex: 1 1 auto; justify-content: center; }
+}
