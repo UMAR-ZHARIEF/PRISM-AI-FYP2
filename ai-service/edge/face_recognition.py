@@ -176,6 +176,9 @@ COLORS = {
 # ── Two-thread tuning knobs ───────────────────────────────────────────────────
 DETECT_EVERY_N = 3        # AI worker runs InsightFace every 3rd new frame
 EMOTION_INTERVAL = 2.0    # seconds between emotion-inference passes
+STREAM_MAX_WIDTH = 1280   # max MJPEG-stream width; wider annotated frames are
+                          # shrunk for the stream only, recognition keeps the
+                          # full frame
 EMOTION_CONF_THRESHOLD = 0.15   # min YOLO score to keep an emotion box
 EMOTION_NMS_IOU = 0.45          # NMS overlap threshold for emotion boxes
 FACE_CROP_PADDING = 30          # px of context added around each face crop
@@ -754,6 +757,19 @@ def resize_for_tiled(frame, max_width=TILED_MAX_WIDTH):
     if w <= max_width:
         return frame
     new_h = max(1, int(round(h * max_width / w)))
+    return cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
+
+
+def resize_for_stream(frame, max_width=STREAM_MAX_WIDTH):
+    """Shrink the annotated frame for the website stream only.
+
+    Detection and recognition always use the full camera frame; this only
+    lightens the MJPEG stream (a 4K camera at quality 80 is about 1 MB a frame).
+    """
+    h, w = frame.shape[:2]
+    if w <= max_width:
+        return frame
+    new_h = int(round(h * max_width / w))
     return cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
 
 
@@ -1431,13 +1447,15 @@ def run_recognition(args):
             if show_debug:
                 cv2.imshow("PRISM-AI Face Recognition", display)
 
-            # Push the annotated frame to the MJPEG stream. JPEG quality 80
-            # keeps the wire size sane (~30-60 KB/frame at 640x480). Any
+            # Push the annotated frame to the MJPEG stream. The stream is
+            # capped at STREAM_MAX_WIDTH wide (recognition keeps the full
+            # frame), and JPEG quality 80 keeps the wire size sane. Any
             # encoder error is swallowed — we never let streaming crash the
             # display loop.
             try:
                 _, jpeg_buf = cv2.imencode(
-                    '.jpg', display, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+                    '.jpg', resize_for_stream(display),
+                    [int(cv2.IMWRITE_JPEG_QUALITY), 80]
                 )
                 with _latest_lock:
                     globals()['_latest_jpeg'] = jpeg_buf.tobytes()
