@@ -18,13 +18,29 @@ try { require('dotenv').config(); } catch (_) { /* dotenv not installed — igno
 const express = require('express');
 const cors = require('cors');
 const { createClient } = require('@supabase/supabase-js');
-const { spawn, exec } = require('child_process');
+const { spawn, exec, execSync } = require('child_process');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
 const { probeMjpegStream } = require('./streamReadiness');
 const feelingConsent = require('./feelingConsent');
+const { isEnrollSessionStale, ENROLL_SESSION_IDLE_MS, captureSilenceError } = require('./enrollSessionState');
+// The enrolment stream's short-lived pass-key: sign (ticket route) and
+// verify (stream route), same secret and algorithm as /api/camera-ticket.
+const enrollStream = require('./enrollStream');
+const { createCameraReleaseWatch, listCameraProgramsDetailed } = require('./cameraRelease');
+const { createStandbyState } = require('./standbyState');
+
+// Millisecond clock stamp for the start-path logs (measurement round W25,
+// 2026-12-21): the click-to-first-picture path can only be measured when the
+// back end's own lines carry HH:MM:SS.mmm, so every stamp below goes through
+// this one helper (one spelling, one format, local time).
+function aiStamp() {
+  const d = new Date();
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
+}
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -48,6 +64,89 @@ function cameraSource() {
   return process.env.CAMERA_INDEX || '0';
 }
 
+// ── Camera picker routes (the camera is chosen on the Camera page) ───────
+// These two routes sit above the global express.json() below, so they parse
+// their own JSON body first (body-parser skips a request once the stream has
+// been read; same pattern as the enrollment frame route below).
+app.use('/api/camera', express.json());
+
+const cameraPick = require('./cameraPick');
+// The connected-camera list is cached for 10 s so the Camera page's polling
+// does not spawn a PowerShell child on every poll.
+let connectedCamerasCache = { at: 0, list: [] };
+async function connectedCamerasCached() {
+  if (Date.now() - connectedCamerasCache.at >= 10000) {
+    connectedCamerasCache = { at: Date.now(), list: await cameraPick.listConnectedCameras() };
+  }
+  return connectedCamerasCache.list;
+}
+
+// Read the camera choice: the masked current value (never a raw password),
+// the webcam number when the current value is one, the connected camera
+// list, and whether this actor may edit (teachers only; the camera page is
+// a teacher feature, and the middleware above attaches req.actor with the
+// actor's role).
+app.get('/api/camera', requireTeacher, async (req, res) => {
+  try {
+    const current = String(cameraSource()).trim();
+    res.json({
+      current: cameraPick.describeCameraValue(current),
+      index: /^\d+$/.test(current) ? parseInt(current, 10) : null,
+      connected: await connectedCamerasCached(),
+      canEdit: req.actor.role === 'teacher',
+    });
+  } catch (e) {
+    console.error('[camera] read failed:', e.message);
+    res.status(500).json({ error: 'The camera setting could not be read.' });
+  }
+});
+
+// Choose the camera: teachers only. The .env text is rewritten through
+// cameraPick.replaceCameraLine (other lines stay byte for byte) and the audit
+// row logs only the masked label, never the raw value.
+app.put('/api/camera', requireTeacher, async (req, res) => {
+  try {
+    const value = typeof req.body?.value === 'string' ? req.body.value.trim() : '';
+    if (!cameraPick.isValidCameraValue(value)) {
+      return res.status(400).json({ error: 'Enter a camera number or a camera stream address (rtsp:// or http://).' });
+    }
+    // One reader of the camera at a time: a camera actually running, a
+    // standby child whose camera is open or opening right now (asked live,
+    // since the "[STANDBY] camera open" line can lag the real open), or an
+    // active classroom capture blocks the change. A standby child waiting
+    // with the camera closed holds nothing (contract 2026-12-21): the change
+    // is allowed, and the child is ended below so the next Start reads the
+    // new camera.
+    const cameraBusy = aiCameraRunning(aiProcess)
+      || classroomCaptureActive()
+      || (await standbyCameraBusyLive());
+    if (cameraBusy) {
+      return res.status(409).json({ error: 'Stop the camera program first, then choose another camera.' });
+    }
+    const envPath = path.join(__dirname, '.env');
+    fs.writeFileSync(envPath, cameraPick.replaceCameraLine(fs.readFileSync(envPath, 'utf8'), value), 'utf8');
+    logAudit(req.actor.id, 'camera.source', null, { camera: cameraPick.describeCameraValue(value) });
+    // A standby child keeps the old camera source in memory (it was spawned
+    // with the old --camera value): end it with a full exit, the same path
+    // POST /api/ai/restart uses, so the next Start spawns a fresh program
+    // that reads the new camera from .env. The child is not running the
+    // camera here (the guard above proved it), so the exit is quick.
+    if (aiProcess && aiProcess.exitCode === null && standbyState.standby) {
+      const ended = await stopAiProcessAndWait({ fullExit: true });
+      if (ended || !(aiProcess && aiProcess.exitCode === null)) {
+        console.log('[camera] saved; the ready camera program was ended so the next Start uses the new camera');
+      } else {
+        console.warn('[camera] saved; the ready camera program did not end: use Restart AI so the next Start uses the new camera');
+      }
+    }
+    return res.json({ current: cameraPick.describeCameraValue(value) });
+  } catch (e) {
+    // Never print the .env content or the raw value here: it can carry a password.
+    console.error('[camera] save failed:', e.message);
+    return res.status(500).json({ error: 'The camera setting could not be saved.' });
+  }
+});
+
 // Hide RTSP credentials: mask everything between '://' and the LAST '@'
 // (passwords may themselves contain '@').
 function maskCameraSource(source) {
@@ -56,6 +155,15 @@ function maskCameraSource(source) {
   const at = s.lastIndexOf('@');
   if (schemeEnd === -1 || at <= schemeEnd) return s;
   return `${s.slice(0, schemeEnd + 3)}***${s.slice(at)}`;
+}
+
+// Label for the enrollment page: Node twin of camera_source.describe_source.
+// A digit source is "camera N"; an address keeps its scheme but hides the
+// credentials, so the label never shows a password.
+function describeCameraSource(source) {
+  const s = String(source).trim();
+  if (/^\d+$/.test(s)) return `camera ${parseInt(s, 10)}`;
+  return maskCameraSource(s);
 }
 
 // Middleware
@@ -241,6 +349,96 @@ let aiStartedAt = null;
 let aiLastExitCode = null;
 let aiLastExitAt = null;
 let aiLastError = null;
+// The camera program's own sentence for why it ended, taken from a stdout or
+// stderr line starting with "[CAMERA_ERROR] " (everything after the tag).
+// Kept beside aiLastError so the exit handler can put the real cause on the
+// page; cleared wherever aiLastError is cleared on a start.
+let aiCameraError = null;
+// Camera-error retry state: how many of the bounded retries the current run
+// has used (reset on a user start, on the enrolment come-back and whenever
+// the program reports online), and the handle to the pending retry timer
+// (cleared by cancelPendingAutoRestart beside the crash auto-restart timer).
+let aiCameraRetries = 0;
+let aiCameraRetryTimer = null;
+// The camera program announces its own end with a "[CAMERA_ERROR] " line but
+// can linger on the process list for minutes (a thread stuck in the camera
+// driver, seen 2026-12-21). This timer ends its process tree when it has not
+// left CAMERA_END_WAIT_MS after the announcement, and aiCameraEndForced marks
+// the exit as that forced end, so the exit still counts as a camera error and
+// the bounded retries run. The timer is cleared by cancelPendingAutoRestart
+// beside the other timers; the flag is reset on every start.
+let aiCameraEndTimer = null;
+let aiCameraEndForced = false;
+
+// Standby camera program (contract 2026-12-21): a child spawned with
+// PRISM_STANDBY=1 loads its models once, then waits with the camera closed;
+// Start AI and Stop AI only open and close the camera. The flags and the
+// owed-start bookkeeping live in standbyState.js (requireable, node-tested):
+// standbyState.standby is set by the child's first "[STANDBY] " line (the
+// program said it is a standby program) and cleared when that child exits
+// or a fresh one spawns. standbyState.cameraOpen follows the "[STANDBY]
+// camera open" and "[STANDBY] camera closed" / "ready" / "silent" lines.
+// aiStandbyChildPids caches the child process ids under the child's own pid
+// (usually none with the one-process start; the pyvenv.cfg fallback launcher
+// spawns the interpreter), so the release watch can exclude the whole
+// standby child from the real process list.
+const standbyState = createStandbyState();
+let aiStandbyChildPids = [];
+// A start owed to the current child (live walk 2026-12-21): a fresh spawn
+// answers its caller at once, but a standby child only OPENS its camera on
+// a /camera/start ask, and a fresh spawn cannot ask while the child is
+// still loading its models. When the spawn came from a user start or
+// restart (req), the enrolment come-back or a camera retry (opts.oweStart),
+// the back end owes this child its camera start and asks by itself when the
+// "[STANDBY] ready" line arrives; the user must never press Start twice.
+// A crash auto-restart spawn owes nothing (nobody asked for a running
+// camera: the child may have crashed in standby after an operator stop).
+// Set on every spawn, consumed exactly once on the ready line, cleared in
+// the exit handler. The flag and those three moments live in standbyState.js
+// (standbyState.startOwed), so node tests can pin them.
+// True only when the child is alive AND its camera is actually running. A
+// standby child is alive BY DESIGN while it waits with the camera closed, so
+// "child alive" alone is no longer "camera running": every decision that
+// refuses or defers because the camera is busy must ask this instead
+// (contract 2026-12-21). An old program without standby lines behaves as
+// before (alive = running).
+function aiCameraRunning(child) {
+  if (!child || child.exitCode !== null) return false;
+  return !(standbyState.standby && !standbyState.cameraOpen);
+}
+
+// One release watch for the whole server (see cameraRelease.js): after a
+// camera program ends it watches the REAL process list until the camera is
+// truly free, the page reports the truth while the camera is still
+// releasing, and a start asked during the wait runs by itself the moment
+// the camera frees. Nobody ends or starts anything by hand here. Every
+// list result is logged in one line, so a refused start can always be
+// traced to what the list actually saw (pid + process name only: never a
+// command line, which can hold a camera address with a password).
+const cameraRelease = createCameraReleaseWatch({
+  list: () => listCameraProgramsDetailed().then((held) => {
+    if (held.length > 0) {
+      console.log(`[AI] camera still held by: ${held.map((p) => `${p.pid} ${p.name}`).join(', ')}`);
+    } else {
+      console.log('[AI] camera free (the list is empty)');
+    }
+    return held;
+  }),
+  // Standby interplay (contract 2026-12-21): before any process list call,
+  // ask OUR own standby child; a closed answer frees the camera without the
+  // list, and the list itself must never count our own standby child (alive
+  // by design, holding nothing while closed).
+  askStandby: askStandbyChildCamera,
+  excludePids: () => {
+    const child = aiProcess;
+    if (!child || child.exitCode !== null || !standbyState.standby || standbyState.cameraOpen) return [];
+    return [child.pid, ...aiStandbyChildPids];
+  },
+});
+// A start refused while the camera is still releasing: remembered once, so
+// exactly ONE automatic start follows when the camera frees and a second
+// refused start never stacks a second one.
+let pendingCameraStart = null;
 
 // gpu_check.py refuses to run on machines without CUDA/DirectML: it prints a
 // GPU_REQUIRED marker line to stderr and exits with code 3 — no CPU fallback.
@@ -248,6 +446,21 @@ let aiLastError = null;
 // (must stay in sync with gpu_check.GPU_REQUIRED_MSG).
 const AI_EXIT_GPU_REQUIRED = 3;
 const GPU_REQUIRED_MSG = 'Incompatible hardware — GPU required';
+// The camera program ends with code 5 after printing a "[CAMERA_ERROR] <sentence>"
+// line when it cannot open the camera (a busy moment, a dead stream address,
+// a camera held by another reader). The walk showed the camera giving no
+// picture at one moment and working minutes later, so this exit retries BY
+// ITSELF a bounded number of times first; when the retries are used up, the
+// program's own sentence is what the page shows.
+const AI_EXIT_CAMERA = 5;
+// Camera-error retry budget: at most 2 retries (3 tries in all), each one
+// AI_CAMERA_RETRY_MS after the exit. A retry is not a crash auto-restart: it
+// never counts against the crash circuit breaker.
+const AI_CAMERA_RETRIES = 2;
+const AI_CAMERA_RETRY_MS = 10 * 1000;
+// How long a camera program may take to leave after it announced its own end
+// with a "[CAMERA_ERROR] " line before its process tree is ended for it.
+const CAMERA_END_WAIT_MS = 5000;
 
 // ── Crash Auto-Restart State ─────────────────────────────────────────────────
 // When the Python child exits on its own (a crash), the server starts it
@@ -279,8 +492,11 @@ function recentAutoRestartCount() {
 }
 
 // Cancel a pending crash auto-restart, if one is armed. Called from the
-// operator-driven stop / force-kill paths: an explicit stop during the 3s
-// window between a crash exit and its respawn must not be undone by the
+// operator-driven stop / force-kill paths, from every start attempt through
+// startAiProcess (a fresh start supersedes an armed timer), and from the
+// back end's exit hook: an explicit stop or a fresh start during the 3s
+// window between a crash exit and its respawn (or the 10s window of a
+// camera retry) must not be undone by the
 // still-armed timer (defect #2 — the aiIntentionalStop latch cannot cover
 // this, because at stop time there is no child exit left to consume it).
 function cancelPendingAutoRestart() {
@@ -288,6 +504,16 @@ function cancelPendingAutoRestart() {
     clearTimeout(aiAutoRestartTimer);
     aiAutoRestartTimer = null;
     console.log('[AI] Pending crash auto-restart cancelled by explicit stop/force-kill');
+  }
+  if (aiCameraRetryTimer) {
+    clearTimeout(aiCameraRetryTimer);
+    aiCameraRetryTimer = null;
+    console.log('[AI] Pending camera retry cancelled by explicit stop/force-kill/start');
+  }
+  if (aiCameraEndTimer) {
+    clearTimeout(aiCameraEndTimer);
+    aiCameraEndTimer = null;
+    console.log('[AI] Pending camera end timer cancelled by explicit stop/force-kill/start');
   }
 }
 
@@ -297,6 +523,68 @@ function cancelPendingAutoRestart() {
 // surfaced through aiLastError (which GET /api/ai/process reports).
 async function scheduleCrashAutoRestart(exitCode) {
   try {
+    // Camera-error exit FIRST, before the explicit-stop latch: the program
+    // announces its end with a "[CAMERA_ERROR] " line and can then be ended
+    // by the stuck-process tree kill, or by a user Stop racing in while it
+    // lingers, so the death can arrive as any code (a forced end is 1), not
+    // only the camera code 5. It counts as the camera error when the code
+    // says so, when the end was forced after the announcement, or when a
+    // camera sentence was received at all in this run. Stop means stop: a
+    // user Stop that arrives between the line and the exit still counts as
+    // the camera error (the program's own sentence stays on the page), but
+    // it arms no retry: the latch is consumed here so it cannot swallow a
+    // later genuine crash either, and the paths below keep handling those.
+    if (exitCode === AI_EXIT_CAMERA || aiCameraEndForced || aiCameraError) {
+      if (aiIntentionalStop) {
+        // The camera-error exit was an operator stop (a Stop that raced in
+        // while the error lingered, or the stop path's forced end after the
+        // announcement): consume the latch exactly once and return WITHOUT
+        // arming a retry. Retries happen only when the camera error ended
+        // the program by itself. The program's own camera sentence is what
+        // the page shows (with no sentence received, the stale trying-again
+        // sentence is cleared, exactly like the retries-used-up path below).
+        aiIntentionalStop = false;
+        console.log('[AI] camera error exit after an operator stop: no retry');
+        aiLastError = aiCameraError;
+        return;
+      }
+      // The camera can be busy for a moment and give no picture, then work
+      // again minutes later: retry BY ITSELF a bounded number of times
+      // before giving up. A retry is not a crash auto-restart: it never
+      // counts against the circuit breaker, and it goes through the same
+      // startAiProcess(null) guard as the crash path, so the release watch
+      // is re-read first (a still-releasing camera refuses the retry and
+      // arms the watch's own start instead).
+      if (aiCameraRetries < AI_CAMERA_RETRIES) {
+        aiCameraRetries += 1;
+        aiLastError = `The camera gave no picture. Trying again by itself (try ${aiCameraRetries} of ${AI_CAMERA_RETRIES + 1})...`;
+        console.log(`[AI] camera gave no picture: trying again by itself (try ${aiCameraRetries} of ${AI_CAMERA_RETRIES + 1})`);
+        aiCameraRetryTimer = setTimeout(() => {
+          aiCameraRetryTimer = null; // fired: the handle would otherwise point at a dead timer
+          // oweStart: when this retry has to SPAWN (the camera program left
+          // after its camera error), the fresh standby child owes the camera
+          // start the retry stands for; it is asked on the ready line.
+          startAiProcess(null, { oweStart: true })
+            .then(({ pid }) => {
+              console.log(`[AI] camera retry succeeded: new camera program pid ${pid}`);
+            })
+            .catch((e) => {
+              // A refused retry (camera still releasing) arms the release
+              // watch's own start; other failures are logged here. The
+              // trying-again sentence stays until the next start or online
+              // tick replaces it.
+              console.error('[AI] camera retry failed:', e && e.message ? e.message : e);
+            });
+        }, AI_CAMERA_RETRY_MS);
+        return;
+      }
+      // Retries used up: the program's own sentence is what the page shows,
+      // followed by nothing else (the breaker text never replaces it). With
+      // no sentence received, the stale trying-again sentence is cleared.
+      console.log(`[AI] camera error, no auto-restart: ${aiCameraError || 'no camera error text was received'}`);
+      aiLastError = aiCameraError;
+      return;
+    }
     if (aiIntentionalStop) {
       // Operator asked for this exit (stop/restart/force-kill): consume the
       // latch exactly once so a genuine crash afterwards can still restart.
@@ -316,7 +604,10 @@ async function scheduleCrashAutoRestart(exitCode) {
     }
     const recent = recentAutoRestartCount();
     if (recent >= AI_AUTORESTART_MAX) {
-      aiLastError = `Auto-restart paused: circuit breaker tripped (${recent} auto-restarts in the last 10 minutes)`;
+      // While the failing run printed a camera sentence, that sentence stays
+      // first on the page: the breaker text must not overwrite the real cause
+      // (the breaker count itself keeps working unchanged).
+      aiLastError = aiCameraError || `Auto-restart paused: circuit breaker tripped (${recent} auto-restarts in the last 10 minutes)`;
       console.warn(`[AI] Auto-restart skipped: ${aiLastError}`);
       return;
     }
@@ -348,12 +639,49 @@ const PROD_ENROLLED_DB = path.join(AI_EDGE_DIR, 'enrolled_students.json');
 
 function aiPaths() {
   const aiDir = AI_EDGE_DIR;
-  const pythonExe = os.platform() === 'win32'
-    ? path.join(aiDir, 'venv', 'Scripts', 'python.exe')
-    : path.join(aiDir, 'venv', 'bin', 'python');
   const script = path.join(aiDir, 'face_recognition.py');
   const pidPath = path.join(aiDir, AI_TEST_MODE ? 'ai.test.pid' : 'ai.pid');
-  return { aiDir, pythonExe, script, pidPath };
+  return { aiDir, script, pidPath };
+}
+
+// ONE process per camera program. The venv launcher (venv/Scripts/python.exe)
+// starts the real interpreter as its own child on Windows, so every camera
+// program ran as two processes with the same command line: two identical
+// security-software prompts per start, and a two-process chain behind the
+// stuck-after-stop trouble. pythonCommand() reads the venv's pyvenv.cfg and
+// returns the real interpreter plus a small bootstrap that adds the venv's
+// site-packages, so ONE process runs the script as __main__ with the venv's
+// packages. -S keeps the global interpreter's site-packages out of sys.path
+// (the venv sets include-system-site-packages = false; its own packages must
+// not be shadowed by the machine-wide copies). Non-Windows venvs already run
+// one interpreter (venv/bin/python), so they keep the launcher directly.
+const PY_BOOTSTRAP = [
+  'import sys, site, runpy',
+  'site.addsitedir(sys.argv[1])',
+  'sys.argv = sys.argv[2:]',
+  "runpy.run_path(sys.argv[0], run_name='__main__')",
+].join('\n');
+
+function pythonCommand() {
+  const venvDir = path.join(AI_EDGE_DIR, 'venv');
+  if (os.platform() !== 'win32') {
+    return { cmd: path.join(venvDir, 'bin', 'python'), args: ['-u'] };
+  }
+  try {
+    const cfg = fs.readFileSync(path.join(venvDir, 'pyvenv.cfg'), 'utf8');
+    const raw = (cfg.match(/^\s*executable\s*=\s*(.+?)\s*$/m) || [])[1];
+    if (raw) {
+      const real = path.isAbsolute(raw) ? raw : path.resolve(venvDir, raw);
+      if (fs.existsSync(real)) {
+        return {
+          cmd: real,
+          args: ['-S', '-u', '-c', PY_BOOTSTRAP, path.join(venvDir, 'Lib', 'site-packages')],
+        };
+      }
+    }
+  } catch (e) { /* fall back to the launcher below */ }
+  console.log('[AI] pyvenv.cfg is missing or has no usable executable line: starting the venv launcher instead (two processes).');
+  return { cmd: path.join(venvDir, 'Scripts', 'python.exe'), args: ['-u'] };
 }
 
 // The single source of truth for the face-enrollment file. Production uses
@@ -441,8 +769,15 @@ function findPortPid(port, cb) {
       if (cols.length < 2) continue;
       const localAddr = cols[1] || '';
       if (!localAddr.endsWith(`:${port}`)) continue;
+      // Only a LISTENING socket is a program holding the port. A connection
+      // that is still dying (TIME_WAIT, FIN_WAIT, CLOSE_WAIT) prints the
+      // last owner's id: on 2026-12-21 a dead process was called an orphan
+      // that way and the Camera page offered no Start AI.
+      if (!cols.includes('LISTENING')) continue;
       const pid = parseInt(cols[cols.length - 1], 10);
-      if (Number.isInteger(pid) && pid > 0) return cb(pid);
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      try { process.kill(pid, 0); } catch (_) { continue; } // nobody home
+      return cb(pid);
     }
     cb(null);
   });
@@ -476,7 +811,7 @@ function reconcileAiPid() {
     } else if (portPid) {
       console.log(`[AI] Startup: port ${AI_PORT} is occupied (PID ${portPid}) — PID ${pid} looks like an orphaned AI child; killing it`);
       try {
-        process.kill(pid, 'SIGTERM');
+        killPidTree(pid);
         console.log(`[AI] Startup: orphaned AI PID ${pid} terminated`);
       } catch (e) {
         console.warn(`[AI] Startup: could not kill orphaned PID ${pid}:`, e.message);
@@ -519,8 +854,9 @@ async function requireAdmin(req, res, next) {
 }
 
 // Same as requireAdmin but allows role === 'admin' OR 'teacher'. Used for the
-// AI start/stop endpoints — teachers are the staff physically in classrooms
-// who actually need to turn the camera on/off. Parents stay blocked.
+// AI restart endpoint (POST /api/ai/restart): the Admin Panel's Restart
+// buttons and the admin Dashboard card call it (both administrator features,
+// kept as today), and a teacher stays allowed as before. Parents stay blocked.
 async function requireAdminOrTeacher(req, res, next) {
   try {
     const auth = req.headers.authorization || '';
@@ -550,9 +886,10 @@ async function requireAdminOrTeacher(req, res, next) {
 }
 
 // Same pattern but allows any staff role: 'admin' or 'teacher'.
-// Used for the read-only live-feed endpoints (GET /api/attendance, GET
-// /api/ai/process, GET /api/ai/enrolled) that every signed-in staff member
-// needs on the Dashboard / Camera pages. Parents stay blocked.
+// Used for the read-only live-feed endpoints (GET /api/ai/process, GET
+// /api/ai/enrolled) that both staff roles need on the Camera page and the
+// Admin Panel. GET /api/attendance is the camera page's own poll and is
+// requireTeacher now. Parents stay blocked.
 async function requireStaff(req, res, next) {
   try {
     const auth = req.headers.authorization || '';
@@ -577,6 +914,36 @@ async function requireStaff(req, res, next) {
     next();
   } catch (e) {
     console.error('requireStaff failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+}
+
+// Teacher-only variant: only role === 'teacher'. The camera page and every
+// route only that page uses are teacher features (decision 2026-12-21: the
+// administrator gets nothing of the camera page), so an administrator calling
+// them directly is refused here with 'Teacher only'.
+async function requireTeacher(req, res, next) {
+  try {
+    const auth = req.headers.authorization || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+    if (!token) return res.status(401).json({ error: 'Missing token' });
+    if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+
+    const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+    if (userErr || !userData?.user) return res.status(401).json({ error: 'Invalid token' });
+
+    const { data: profile, error: pErr } = await supabase
+      .from('profiles')
+      .select('id, role')
+      .eq('id', userData.user.id)
+      .maybeSingle();
+    if (pErr || !profile) return res.status(403).json({ error: 'No profile' });
+    if (profile.role !== 'teacher') return res.status(403).json({ error: 'Teacher only' });
+
+    req.actor = { id: profile.id, role: profile.role };
+    next();
+  } catch (e) {
+    console.error('requireTeacher failed:', e);
     res.status(500).json({ error: 'Server error' });
   }
 }
@@ -1059,6 +1426,9 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     aiStatus: liveData.aiStatus,
+    // The standby truth for the dashboard badge: true only while a ready
+    // standby camera program really exists (standbyState.standby).
+    aiStandby: standbyState.standby,
     lastUpdate: liveData.lastUpdate,
     studentsTracked: liveData.attendanceToday.length,
     uptimeSeconds: Math.floor(process.uptime()),
@@ -1066,8 +1436,9 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// GET: Fetch all live data (for React dashboard polling). Staff-only:
-// parents must not see the school-wide live feed.
+// GET: Fetch all live data (for React dashboard polling). Teacher-only (the
+// camera page's own live detections poll): parents must not see the
+// school-wide live feed.
 //
 // The in-memory rows only record what the camera saw, so a teacher's manual
 // mark made afterwards (e.g. 'absent' for a child who walked past the camera
@@ -1076,7 +1447,7 @@ app.get('/api/health', (req, res) => {
 // the teacher's upsert always does), so each row's status is overlaid with
 // today's database status before it is served. If the lookup fails the raw
 // camera rows are still returned, flagged statusFromDb: false.
-app.get('/api/attendance', requireStaff, async (req, res) => {
+app.get('/api/attendance', requireTeacher, async (req, res) => {
   resetIfNewDay();
   const rows = liveData.attendanceToday.map((r) => ({ ...r }));
   // Only well-formed UUIDs: one malformed payload id would fail the whole
@@ -1130,6 +1501,9 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
   const lateMinute = Number.isFinite(cutM) ? cutM : 0;
 
   liveData.aiStatus = 'online';
+  // The program just proved the camera works: its camera-retry budget
+  // refills, so a later no-picture exit gets the full bounded retries again.
+  aiCameraRetries = 0;
   liveData.lastUpdate = timestamp || new Date().toISOString();
 
   // Collect detections that are NEW this request (not already in presentToday).
@@ -3091,13 +3465,15 @@ function classifyConsent(rows) {
   return { ...base, status: 'refused', revoked_at: null };
 }
 
-// GET /api/admin/consents: the admin's consent chase list. pending pairs every
-// pupil whose parent has not answered with the linked parent's name and phone
-// (one parent per pupil: primary link first, then the lowest parent id, the
-// same pick as the pupils export, so both screens name the same parent);
-// withdrawn also carries the refused pupils, which the screen labels
-// "Refused" instead of a date. asked_at is the newest consent row's
-// created_at, or null when no row exists yet.
+// GET /api/admin/consents: the admin's consent chase list, four lists split
+// from the same classifyConsent word as before: granted (a yes that is not
+// revoked, with decided_at = the date of that yes), refused (a no and never a
+// yes, with decided_at), withdrawn (a yes that was revoked or a no after an
+// earlier yes, with decided_at and revoked_at = the withdrawal date), and
+// pending (no answer at all, so no dates). Every item carries the linked
+// parent's name and phone (one parent per pupil: primary link first, then the
+// lowest parent id, the same pick as the pupils export, so both screens name
+// the same parent). counts repeats the four list lengths.
 app.get('/api/admin/consents', requireAdmin, async (req, res) => {
   try {
     const [studentRes, consentRes, linkRes] = await Promise.all([
@@ -3140,49 +3516,47 @@ app.get('/api/admin/consents', requireAdmin, async (req, res) => {
       }
     }
 
-    const pending = [];
+    const granted = [];
+    const refused = [];
     const withdrawn = [];
-    const counts = { pending: 0, granted: 0, withdrawn: 0, refused: 0 };
+    const pending = [];
+    const counts = { granted: 0, refused: 0, withdrawn: 0, pending: 0 };
     for (const student of studentRes.data || []) {
       const verdict = classifyConsent(rowsByStudent.get(student.id));
       counts[verdict.status] += 1;
       const parent = parentByStudent.get(student.id)
         || { parent_id: null, full_name: null, phone: null };
+      // One base shape for every list; decided_at rides along once the parent
+      // has answered and revoked_at only where a yes was taken back.
+      const base = {
+        student_id: student.id,
+        full_name: student.full_name,
+        year_num: student.year_num,
+        class_name: student.class_section?.name ?? null,
+        parent_id: parent.parent_id,
+        parent_name: parent.full_name,
+        parent_phone: parent.phone,
+      };
       if (verdict.status === 'pending') {
-        pending.push({
-          student_id: student.id,
-          full_name: student.full_name,
-          year_num: student.year_num,
-          class_name: student.class_section?.name ?? null,
-          parent_id: parent.parent_id,
-          parent_name: parent.full_name,
-          parent_phone: parent.phone,
-          asked_at: verdict.decided_at,
-        });
-      } else if (verdict.status === 'withdrawn' || verdict.status === 'refused') {
-        withdrawn.push({
-          student_id: student.id,
-          full_name: student.full_name,
-          year_num: student.year_num,
-          class_name: student.class_section?.name ?? null,
-          parent_id: parent.parent_id,
-          parent_name: parent.full_name,
-          revoked_at: verdict.revoked_at,
-          // F5: the screen labels the row from this word, never from a null
-          // date (withdrawn = a yes that was revoked, refused = a no).
-          status: verdict.status,
-        });
+        pending.push(base);
+      } else if (verdict.status === 'granted') {
+        granted.push({ ...base, decided_at: verdict.decided_at });
+      } else if (verdict.status === 'refused') {
+        refused.push({ ...base, decided_at: verdict.decided_at });
+      } else {
+        withdrawn.push({ ...base, decided_at: verdict.decided_at, revoked_at: verdict.revoked_at });
       }
     }
-    // Pending order: year, class, name (the same key tidies the withdrawn
-    // table, whose order the brief leaves open).
+    // Every list orders year, class, name (one key for all four tables).
     const byYearClassName = (a, b) => (a.year_num - b.year_num)
       || String(a.class_name ?? '').localeCompare(String(b.class_name ?? ''))
       || String(a.full_name ?? '').localeCompare(String(b.full_name ?? ''));
-    pending.sort(byYearClassName);
+    granted.sort(byYearClassName);
+    refused.sort(byYearClassName);
     withdrawn.sort(byYearClassName);
+    pending.sort(byYearClassName);
 
-    res.json({ pending, withdrawn, counts });
+    res.json({ granted, refused, withdrawn, pending, counts });
   } catch (e) {
     console.error('[admin/consents] failed:', e);
     res.status(500).json({ error: 'Server error' });
@@ -3214,6 +3588,65 @@ app.get('/api/admin/students/:studentId/consent-status', requireAdmin, async (re
   }
 });
 
+// POST /api/student-photos/links: mint one-hour signed URLs for pupil
+// photos. students.photo_url stores the private bucket path
+// ("student-photos/<id>.jpg"), which a browser <img> cannot load directly;
+// the service-role client below is the only holder of signing power, so the
+// signed links never leave the server. Staff only: parents do not get pupil
+// photos through this route. Body: { ids: [uuid, ...] } (at most 200).
+// Per-file errors are skipped (id listed in "missing"), never failing the
+// whole answer.
+app.post('/api/student-photos/links', requireStaff, async (req, res) => {
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    if (rawIds.length > 200) {
+      return res.status(400).json({ error: 'At most 200 student ids per request' });
+    }
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const uniqueIds = [...new Set(rawIds)];
+    const ids = uniqueIds.filter(id => typeof id === 'string' && UUID_RE.test(id));
+    const missing = uniqueIds.filter(id => !ids.includes(id));
+    if (ids.length === 0) {
+      return res.json({ links: {}, missing });
+    }
+    const { data: rows, error } = await supabase
+      .from('students')
+      .select('id, photo_url')
+      .in('id', ids);
+    if (error) {
+      console.error('[student-photos/links] students lookup failed:', error);
+      return res.status(500).json({ error: error.message });
+    }
+    const rowsById = new Map((rows || []).map(row => [row.id, row]));
+    const links = {};
+    for (const id of ids) {
+      const path = rowsById.get(id)?.photo_url;
+      if (!path) {
+        missing.push(id);
+        continue;
+      }
+      try {
+        const { data: signed, error: signError } = await supabase.storage
+          .from('student-photos')
+          .createSignedUrl(path, 3600);
+        if (signError || !signed?.signedUrl) {
+          console.warn(`[student-photos/links] sign failed for ${id}:`, signError?.message || 'no url');
+          missing.push(id);
+          continue;
+        }
+        links[id] = signed.signedUrl;
+      } catch (e) {
+        console.warn(`[student-photos/links] sign threw for ${id}:`, e);
+        missing.push(id);
+      }
+    }
+    res.json({ links, missing });
+  } catch (e) {
+    console.error('[student-photos/links] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 app.get('/api/digest/mode', requireAdmin, (req, res) => {
   res.json({ mode: process.env.GMAIL_APP_PASSWORD ? 'smtp' : 'dry' });
 });
@@ -3230,40 +3663,102 @@ app.get('/api/digest/mode', requireAdmin, (req, res) => {
 // If our own child is gone but port 5174 is still occupied, Python survived a
 // server restart (orphan) — report running:true with an explanatory note so
 // the UI can offer the force-kill endpoint instead of a dead "Start" button.
+// The previous poll's answer signature (measurement round W25, 2026-12-21):
+// a poll logs only when its answer differs from this, so the log shows the
+// state changes (running flip, streamReady flip) with millisecond stamps
+// instead of one line per 500 ms poll.
+let aiProcessAnswerSig = '';
 app.get('/api/ai/process', requireStaff, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const processSnapshot = aiProcess;
-  const running = !!(processSnapshot && processSnapshot.exitCode === null);
+  // A standby child (contract 2026-12-21) is alive BY DESIGN with the camera
+  // closed: while it WAITS, report running false with standby true, so the
+  // page shows AI Offline and may show "Camera ready". It must never reach
+  // the orphan hunt below: the child holds the stream port on purpose. The
+  // short-circuit applies ONLY while the standby child's camera is closed
+  // (aiCameraRunning false): with the camera open the route takes the
+  // ordinary path (running true, a real stream probe, the child's pid) so
+  // the page mounts the stream exactly as for a non-standby program (live
+  // walk 2026-12-21: the short-circuit kept the page Offline while the
+  // camera fed at 30 fps).
+  const standbyChild = !!(processSnapshot && processSnapshot.exitCode === null && standbyState.standby);
+  const standbyWaiting = standbyChild && !aiCameraRunning(processSnapshot);
+  // A camera program that announced its own end (a "[CAMERA_ERROR] " line) is
+  // leaving even while the dying process still lingers on the list: report
+  // running false from the moment of the line, so the page shows the sentence
+  // instead of a live start, and our own leaving child is never mistaken for
+  // an orphan holding the stream port. A standby child never leaves after
+  // the line (it goes back to "[STANDBY] ready"), so the leaving report is
+  // for a normal child only.
+  const leavingAfterCameraError = !!(processSnapshot && processSnapshot.exitCode === null && aiCameraError) && !standbyWaiting;
+  const running = !!(processSnapshot && processSnapshot.exitCode === null) && !leavingAfterCameraError && !standbyWaiting;
+  // Measurement round W25 (2026-12-21): log an answer only when it differs
+  // from the previous poll's answer (a state change, not per poll). While
+  // running is false the reason names the condition that kept it false, so
+  // the click-to-open-line gap can be read straight from the log.
+  const noteAnswer = (logged) => {
+    const sig = `running=${logged.running} streamReady=${logged.streamReady} orphan=${logged.orphan}`;
+    if (sig === aiProcessAnswerSig) return;
+    aiProcessAnswerSig = sig;
+    console.log(`${aiStamp()} [AI] /api/ai/process answer: ${sig} (${logged.reason})`);
+  };
+  const falseReason = standbyWaiting
+    ? 'the standby program has not reported its camera open yet (this short-circuit waits for the [STANDBY] camera open line)'
+    : leavingAfterCameraError
+      ? 'the camera program announced its own end'
+      : 'no live child process';
   const settings = await getAppSettings(); // cached, fail-safe defaults
   const baseState = {
     startedAt: aiStartedAt,
     lastExitCode: aiLastExitCode,
     lastExitAt: aiLastExitAt,
     lastError: aiLastError,
+    // True while the camera from a just-ended camera program is still
+    // releasing (the release watch is polling the real process list): the
+    // Camera page shows the true sentence instead of a start that would hang.
+    cameraReleasing: !cameraRelease.state().free,
+    // Standby (contract 2026-12-21): true while our supervised child is a
+    // standby program, waiting with the camera closed or running with it
+    // open (the running case is reported by the ordinary path below).
+    standby: standbyChild,
     // Crash auto-restart state: the admin toggle plus how many auto-restart
     // attempts still count against the circuit breaker's rolling window.
     autorestart_enabled: !!settings.autorestart_ai,
     autorestarts_recent: recentAutoRestartCount(),
   };
+  if (standbyWaiting) {
+    noteAnswer({ running: false, streamReady: false, orphan: false, reason: falseReason });
+    return res.json({ running: false, streamReady: false, orphan: false, pid: null, ...baseState });
+  }
+  if (leavingAfterCameraError) {
+    // Same shape as the plain not-running answer: no live process and no
+    // orphan hunt, because the leaving child is ours, not a foreign one.
+    noteAnswer({ running: false, streamReady: false, orphan: false, reason: falseReason });
+    return res.json({ running: false, streamReady: false, orphan: false, pid: null, ...baseState });
+  }
   if (running) {
     const pid = processSnapshot.pid;
     const streamReady = await probeMjpegStream({ port: AI_PORT });
     // The child may have exited while the bounded readiness probe was waiting.
     const stillRunning = !!(aiProcess && aiProcess.pid === pid && aiProcess.exitCode === null);
+    noteAnswer({ running: stillRunning, streamReady: stillRunning && streamReady, orphan: false, reason: 'the camera program is running; streamReady is the probe\'s own real first stream byte' });
     return res.json({ running: stillRunning, streamReady: stillRunning && streamReady, orphan: false, pid: stillRunning ? pid : null, ...baseState });
   }
   // No supervised child — is an orphan holding the AI stream port?
   findPortPid(AI_PORT, async (portPid) => {
     if (portPid) {
+      const streamReady = await probeMjpegStream({ port: AI_PORT });
+      noteAnswer({ running: true, streamReady, orphan: true, reason: 'an orphaned camera program holds the stream port' });
       return res.json({
         running: true,
-        streamReady: await probeMjpegStream({ port: AI_PORT }),
+        streamReady,
         orphan: true,
         pid: portPid,
         ...baseState,
         note: `Port ${AI_PORT} is held by PID ${portPid} from a previous server run (orphaned AI process). Use DELETE /api/ai/process to kill it.`,
       });
     }
+    noteAnswer({ running: false, streamReady: false, orphan: false, reason: 'no live child process and no orphan holds the stream port' });
     return res.json({ running: false, streamReady: false, orphan: false, pid: null, ...baseState });
   });
 });
@@ -3278,7 +3773,11 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
 // fresh signature. The key lives 120 seconds; the camera page asks for a new one before
 // it mounts the picture. Fails closed: without the secret no key is issued.
 const STREAM_TICKET_TTL_SECONDS = 120;
-app.get('/api/camera-ticket', requireStaff, (req, res) => {
+app.get('/api/camera-ticket', requireTeacher, (req, res) => {
+  // Measurement round W25 (2026-12-21): the ticket request is the page's
+  // first step after the running+streamReady answer, so its time closes the
+  // answer-to-mount gap in the log.
+  console.log(`${aiStamp()} [AI] GET /api/camera-ticket received`);
   const secret = process.env.STREAM_TICKET_SECRET || '';
   if (!secret) {
     return res.status(503).json({ error: 'Stream pass-keys are not configured (STREAM_TICKET_SECRET is unset)' });
@@ -3317,9 +3816,12 @@ app.get('/api/ai/enrolled', requireStaff, (req, res) => {
 // read-modify-write runs inside withEnrollJsonLock so it cannot interleave
 // with a browser enrollment finishing at the same time, and it is refused
 // (409) while a CLI enrollment child is running, because that child writes
-// the file itself, outside the lock. A running AI keeps
-// its in-memory copy until the next start — the response says so and the UI
-// relays it.
+// the file itself, outside the lock. The aiRunning field keeps its "holds
+// stale face prints" meaning: a camera actually running uses the prints
+// loaded at its start or last camera open, so a fresh enrolment is not
+// recognized until it stops. A standby child waiting with the camera closed
+// reloads its face prints at every camera open (contract 2026-12-21), so it
+// holds no stale copy and the warning is not due for it.
 app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
   const target = (req.params.name || '').trim().toLowerCase();
   const uuid = String(req.query.student_uuid || '').trim();
@@ -3353,7 +3855,11 @@ app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
     if (!outcome.removed) return res.status(outcome.status).json({ error: outcome.error });
     const { removed } = outcome;
     logAudit(req.actor.id, 'face.unenroll', removed.student_uuid || null, { name: removed.name });
-    const aiRunning = !!(aiProcess && aiProcess.exitCode === null);
+    // aiRunning means "an AI is running that holds stale face prints": a
+    // camera actually running (a standby child with its camera open counts).
+    // A standby child waiting with the camera closed reloads its face prints
+    // at every camera open, so it holds no stale copy (contract 2026-12-21).
+    const aiRunning = aiCameraRunning(aiProcess);
     return res.json({ success: true, name: removed.name, aiRunning });
   } catch (e) {
     console.error('[ai/unenroll] failed:', e);
@@ -3370,17 +3876,84 @@ app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
 // running) so HTTP callers can reply with exactly the response shapes
 // /api/ai/start has always produced: 409 already running, 500 missing
 // venv/script. Resolves { pid, startedAt } on success.
-async function startAiProcess(req) {
+async function startAiProcess(req, opts = {}) {
   const cameraSourceArg = cameraSource();
-  if (aiProcess && aiProcess.exitCode === null) {
+  // Any start attempt supersedes a pending camera retry or crash
+  // auto-restart: this ask is newer than the still-armed timer (a user
+  // Start cancels the retry exactly like a user Stop does).
+  cancelPendingAutoRestart();
+  // A standby child waiting with the camera closed is not "already
+  // running": the start below opens its camera instead of refusing with a
+  // 409 (contract 2026-12-21).
+  if (aiCameraRunning(aiProcess)) {
     const err = new Error('AI service already running');
     err.status = 409;
     err.pid = aiProcess.pid;
     throw err;
   }
-  const { aiDir, pythonExe, script } = aiPaths();
-  if (!fs.existsSync(pythonExe)) {
-    const err = new Error(`Python venv not found at ${pythonExe}. Run "python -m venv venv" + "pip install -r requirements.txt" inside ai-service/edge first.`);
+  // A classroom enrolment session owns the camera flow while it is open, even
+  // when its capture script has already ended with an error (the page is
+  // still finishing that enrolment): a user start now would fight the
+  // enrolment, so it is refused with the sentence that names it. Automatic
+  // come-backs (req === null: the enrolment's own restart and the crash
+  // auto-restart) pass through; the armed release-watch start drops itself
+  // below while a session is open. The /api/ai/start and /api/ai/restart
+  // routes answer an ACTIVE capture with their own 409 sentence first; this
+  // check is the open-session-with-ended-capture case they do not cover.
+  if (req && enrollSession && enrollSession.captureChild) {
+    const err = new Error('A face enrolment is using the camera. Close it first; the camera program comes back by itself when the enrolment ends.');
+    err.status = 409;
+    throw err;
+  }
+  // Windows: a camera program that just ended can linger on the process
+  // list for minutes while it still holds the camera. Ask the real list
+  // before spawning: while the camera is still releasing, refuse with the
+  // true sentence and arm ONE automatic start for when the camera frees.
+  // begin() before check(): the promised automatic start can only fire
+  // while the watch is actually polling (a non-empty first list result with
+  // no watch running schedules no polling and nothing re-checks later).
+  // begin() is a no-op while a watch already runs (the stop and classroom
+  // paths may have begun it) and shares its first list call with check().
+  cameraRelease.begin();
+  const cameraFree = await cameraRelease.check();
+  if (!cameraFree) {
+    if (!pendingCameraStart) {
+      // What the list saw at this refusal: the armed start names it when it
+      // finally runs, so the log shows who was still holding the camera.
+      pendingCameraStart = { at: Date.now(), held: cameraRelease.state().lastSeen.slice() };
+      cameraRelease.onFree(() => {
+        if (!pendingCameraStart) return; // exactly one armed start, never two
+        const heldEarlier = Array.isArray(pendingCameraStart.held) ? pendingCameraStart.held : [];
+        pendingCameraStart = null;
+        // A classroom enrolment that opened after the ask now owns the
+        // camera flow: a user's late ask is dropped (Start AI again once the
+        // enrolment ends). An automatic come-back (req null) still runs:
+        // that is the enrolment's own "camera program comes back by itself".
+        if (req && enrollSession && enrollSession.captureChild) {
+          console.log('[AI] camera free, but a face enrolment is still open: the automatic start is dropped');
+          return;
+        }
+        const heldText = heldEarlier.length > 0
+          ? ` (held a moment earlier by: ${heldEarlier.map((p) => `${p.pid} ${p.name}`).join(', ')})`
+          : '';
+        console.log(`[AI] camera free: starting the camera program that was asked for${heldText}`);
+        startAiProcess(req).catch((e) => {
+          console.warn('[AI] late camera start failed:', e && e.message ? e.message : e);
+        });
+      });
+    }
+    const err = new Error(cameraRelease.message());
+    err.status = 409;
+    err.waiting = true;
+    throw err;
+  }
+  // A start is happening now: an earlier armed ask is fulfilled, so a stale
+  // armed action can never start a second camera program later.
+  pendingCameraStart = null;
+  const { aiDir, script } = aiPaths();
+  const py = pythonCommand();
+  if (!fs.existsSync(py.cmd)) {
+    const err = new Error(`Python venv not found at ${py.cmd}. Run "python -m venv venv" + "pip install -r requirements.txt" inside ai-service/edge first.`);
     err.status = 500;
     throw err;
   }
@@ -3393,10 +3966,49 @@ async function startAiProcess(req) {
   // Detection size + match threshold come from the Admin Panel's settings
   // row (cached, fail-safe defaults), so the admin tunes them without code.
   const settings = await getAppSettings();
-  console.log(`[AI] start: camera=${maskCameraSource(cameraSourceArg)} det_size=${settings.det_size} threshold=${settings.match_threshold}`);
+  console.log(`[AI] start: camera=${maskCameraSource(cameraSourceArg)} det_size=${settings.det_size} threshold=${settings.match_threshold} (one process: ${path.basename(py.cmd)})`);
 
-  const child = spawn(pythonExe, [
-    '-u', script,
+  // Second already-running guard, immediately before the spawn: the first
+  // guard ran BEFORE the awaits above (the camera release check and the
+  // settings read), and a camera retry timer, an armed release-watch start
+  // or a second Start click can pass it during that window. Without this
+  // re-check two spawns would happen from one ask and the first child would
+  // keep running unreferenced, holding the camera. Same 409 as the first
+  // guard, so every caller's error shape stays unchanged. A standby child
+  // waiting with the camera closed is not "already running": the standby
+  // branch below opens its camera instead (contract 2026-12-21).
+  if (aiCameraRunning(aiProcess)) {
+    const err = new Error('AI service already running');
+    err.status = 409;
+    err.pid = aiProcess.pid;
+    throw err;
+  }
+
+  // Standby start (contract 2026-12-21): the child is alive as a standby
+  // program (models already loaded, camera closed). Starting AI asks the
+  // program to open its camera instead of spawning a new process, so the
+  // picture arrives without the model load. The release check above already
+  // proved the camera free (our own child answers closed), and the readiness
+  // shows exactly as after a fresh spawn: through the stream becoming ready
+  // and the lines the program prints.
+  if (aiProcess && aiProcess.exitCode === null && standbyState.standby) {
+    const child = aiProcess;
+    // A user start begins a fresh camera-retry budget, like a spawn does.
+    if (req) aiCameraRetries = 0;
+    console.log(`[AI] start: the standby camera program (pid ${child.pid}) opens its camera; no new process is spawned`);
+    const answer = await startStandbyCamera();
+    if (!answer.ok) {
+      const why = answer.reason || `HTTP ${answer.status}`;
+      const err = new Error(`The standby camera program did not start the camera (${why}). Use Restart AI to reload the camera program.`);
+      err.status = 500;
+      throw err;
+    }
+    if (req) logAudit(req.actor.id, 'ai.start', null, { pid: child.pid, standby: true });
+    return { pid: child.pid, startedAt: aiStartedAt };
+  }
+
+  const child = spawn(py.cmd, [
+    ...py.args, script,
     '--camera', cameraSourceArg,
     '--det-size', String(settings.det_size),
     '--threshold', String(settings.match_threshold),
@@ -3416,6 +4028,10 @@ async function startAiProcess(req) {
       PRISM_API_URL: `http://localhost:${PORT}/api/attendance`,
       // Enrollment file the recognizer loads (separate file in AI_TEST_MODE).
       PRISM_ENROLLED_DB: enrolledDbPath(),
+      // Standby (contract 2026-12-21): the program loads its models once,
+      // then waits with the camera closed; Start AI and Stop AI only open
+      // and close the camera. Without the flag it behaves exactly as before.
+      PRISM_STANDBY: '1',
     },
   });
 
@@ -3424,27 +4040,173 @@ async function startAiProcess(req) {
   aiLastExitCode = null;
   aiLastExitAt = null;
   aiLastError = null;
+  aiCameraError = null;
+  aiCameraEndForced = false; // a fresh run never inherits the previous run's forced camera end
+  // The standby flags belong to the previous child alone: a fresh child
+  // starts as a normal child until its own "[STANDBY] " line says otherwise.
+  // A spawn that came from a user start or restart (req), the enrolment
+  // come-back or a camera retry (opts.oweStart) owes this child its camera
+  // start: the standby branch would have asked /camera/start for it, but a
+  // fresh spawn cannot ask while the child is still loading its models. The
+  // owed start is asked by itself when the "[STANDBY] ready" line arrives
+  // (see noteStandbyLine). A crash auto-restart spawn owes nothing.
+  standbyState.spawned(req != null || opts.oweStart === true);
+  aiStandbyChildPids = [];
+  // A user start (the start/restart routes pass req; the armed release-watch
+  // start carries the original ask) begins a fresh run with a fresh
+  // camera-retry budget; a retry continues the current one (the enrolment
+  // come-back resets the budget itself before its null-req start).
+  if (req) aiCameraRetries = 0;
 
   // Persist the child PID so the NEXT server run can recognize (and reap)
-  // this Python process if this Express process dies first (#15 zombies).
+  // this Python process if this Express process dies first (the orphan
+  // reaper is the startup sweep that pairs this file with the port holder).
   try {
     fs.writeFileSync(aiPaths().pidPath, String(child.pid), 'utf-8');
   } catch (e) {
     console.warn('[AI] Could not write ai.pid:', e.message);
   }
 
+  // The camera program's own reason for ending, from a "[CAMERA_ERROR] " line
+  // on either stream: recorded for the exit handler, put on the page at once
+  // (the page polls lastError), and a short end timer armed, because the
+  // program can linger on the process list for minutes while it dies.
+  // In standby the line is NOT an end (contract 2026-12-21): the program
+  // prints the sentence and goes back to "[STANDBY] ready", so no end timer
+  // is armed and no tree kill happens; the bounded retry asks for the camera
+  // again through startAiProcess, same counter, AI_CAMERA_RETRY_MS apart.
+  const noteCameraErrorLine = (line) => {
+    aiCameraError = line.slice('[CAMERA_ERROR] '.length).trim();
+    aiLastError = aiCameraError;
+    if (standbyState.standby) {
+      console.log(`[AI] camera error received in standby: ${aiCameraError}; the program stays and will be asked again`);
+      if (aiCameraRetries < AI_CAMERA_RETRIES) {
+        aiCameraRetries += 1;
+        aiLastError = `The camera gave no picture. Trying again by itself (try ${aiCameraRetries} of ${AI_CAMERA_RETRIES + 1})...`;
+        console.log(`[AI] camera gave no picture (standby): trying again by itself (try ${aiCameraRetries} of ${AI_CAMERA_RETRIES + 1})`);
+        if (aiCameraRetryTimer) clearTimeout(aiCameraRetryTimer);
+        aiCameraRetryTimer = setTimeout(() => {
+          aiCameraRetryTimer = null; // fired: the handle would otherwise point at a dead timer
+          // oweStart: the retry stands for the camera; when the child died
+          // meanwhile and this call SPAWNS, the fresh child owes the camera
+          // start on its ready line (a live child takes the standby branch,
+          // which asks /camera/start directly and ignores the flag).
+          startAiProcess(null, { oweStart: true })
+            .then(({ pid }) => {
+              console.log(`[AI] camera retry succeeded: standby camera asked again (child pid ${pid})`);
+            })
+            .catch((e) => {
+              // A refused retry (camera still releasing) arms the release
+              // watch's own start; other failures are logged here. The
+              // trying-again sentence stays until the next start, an online
+              // tick or a standby camera-open line replaces it.
+              console.error('[AI] camera retry failed:', e && e.message ? e.message : e);
+            });
+        }, AI_CAMERA_RETRY_MS);
+      } else {
+        console.log(`[AI] camera error in standby, retries used up: ${aiCameraError}`);
+        aiLastError = aiCameraError;
+      }
+      return;
+    }
+    console.log(`[AI] camera error received: ${aiCameraError}; waiting for the program to end`);
+    if (aiCameraEndTimer) clearTimeout(aiCameraEndTimer);
+    aiCameraEndTimer = setTimeout(() => {
+      aiCameraEndTimer = null; // fired: the handle would otherwise point at a dead timer
+      if (!child || child.exitCode !== null) return; // it ended by itself in time
+      console.log('[AI] camera program is stuck leaving after its camera error: ending its process tree');
+      aiCameraEndForced = true;
+      killTree(child); // the program already said it is ending: the only tree-end for a camera error
+    }, CAMERA_END_WAIT_MS);
+  };
+  // The standby lines (contract 2026-12-21): "[STANDBY] ready" (models
+  // loaded, camera closed), "[STANDBY] camera open <route> <fps>",
+  // "[STANDBY] camera closed", "[STANDBY] camera silent". The first line
+  // marks the child as a standby program; the open/close lines track whether
+  // the camera is running right now (aiCameraRunning). A camera open proves
+  // the last camera error was transient: the page must not keep the sentence.
+  const noteStandbyLine = (line) => {
+    if (!line.startsWith('[STANDBY] ')) return;
+    // The flags and the owed-start consumption live in standbyState.js
+    // (node-tested); this handler keeps the side effects.
+    const events = standbyState.noteLine(line.slice('[STANDBY] '.length));
+    if (events.firstStandby) {
+      console.log('[AI] the camera program is a standby program: it waits with the camera closed between starts');
+      // The release watch must never count our own standby child: cache the
+      // ids of its child processes once, beside the child's own pid. With
+      // the one-process start the interpreter has no children, so this list
+      // is usually empty; it still covers the pyvenv.cfg fallback, where a
+      // launcher spawns the interpreter.
+      listChildPids(child.pid).then((pids) => {
+        if (aiProcess === child && standbyState.standby) aiStandbyChildPids = pids;
+      });
+    }
+    if (events.open) {
+      aiCameraError = null;
+      aiLastError = null;
+    } else if (events.ready) {
+      // The start owed to this child (a user start or restart, the enrolment
+      // come-back or a camera retry): the fresh spawn could not ask for the
+      // camera while the models were loading, so the back end asks by itself
+      // now, exactly as the standby start branch would have. Consumed exactly
+      // once; readiness shows through the process poll, as after a spawn.
+      if (aiProcess === child && standbyState.consumeOwedStart()) {
+        console.log('[AI] the standby camera program is ready: opening the camera for the start that was already asked for');
+        startStandbyCamera().then((answer) => {
+          if (answer.ok) {
+            console.log('[AI] the owed camera start was accepted; the camera is opening');
+          } else {
+            const why = answer.reason || `HTTP ${answer.status}`;
+            console.error(`[AI] the owed camera start failed (${why}); press Start AI to try again`);
+            // The page must hear about it (finding 4, review W9b): the owed
+            // start is consumed, so nothing retries by itself. The next
+            // camera-open line clears the sentence, so nothing sticks.
+            aiLastError = 'The camera did not start by itself: press Start AI.';
+          }
+        });
+      }
+    }
+  };
+  // Measurement round W25 (2026-12-21): the receipt time of the child's own
+  // start-path lines ([STANDBY], [ROUTE], [TIME]). The gaps between these
+  // receipts split the child's open into faces reload, camera reopen and
+  // the measuring window. Receipt time only: the line itself follows
+  // unchanged in the [AI:stdout] / [AI:stderr] relay. The two bracket lines
+  // name what the gap before them contains, so the next round reads the
+  // child's internal split straight from the log (supervisor, 2026-12-21):
+  // faces reloaded closes the faces reload and opens the camera reopen;
+  // a [ROUTE] line closes the reopen's open, first picture and 0.5 s
+  // measuring window (measure_route prints it at the window's end).
+  const noteChildLineReceipt = (l) => {
+    if (l.startsWith('[STANDBY] faces reloaded')) {
+      console.log(`${aiStamp()} [AI] child line received: ${l} (the faces reload is done; the camera reopen starts now)`);
+      return;
+    }
+    if (l.startsWith('[ROUTE] ')) {
+      console.log(`${aiStamp()} [AI] child line received: ${l} (this route's open, first picture and measuring window are done)`);
+      return;
+    }
+    if (!l.startsWith('[STANDBY] ') && !l.startsWith('[TIME] ')) return;
+    console.log(`${aiStamp()} [AI] child line received: ${l}`);
+  };
   child.stdout.on('data', (chunk) => {
     const lines = chunk.toString().split(/\r?\n/).filter(Boolean);
     lines.forEach((l) => {
       console.log(`[AI:stdout] ${l}`);
+      noteChildLineReceipt(l);
       if (l.includes('GPU_REQUIRED')) aiLastError = GPU_REQUIRED_MSG;
+      if (l.startsWith('[CAMERA_ERROR] ')) noteCameraErrorLine(l);
+      noteStandbyLine(l);
     });
   });
   child.stderr.on('data', (chunk) => {
     const lines = chunk.toString().split(/\r?\n/).filter(Boolean);
     lines.forEach((l) => {
       console.warn(`[AI:stderr] ${l}`);
+      noteChildLineReceipt(l);
       if (l.includes('GPU_REQUIRED')) aiLastError = GPU_REQUIRED_MSG;
+      if (l.startsWith('[CAMERA_ERROR] ')) noteCameraErrorLine(l);
+      noteStandbyLine(l);
     });
   });
   child.on('exit', (code, signal) => {
@@ -3452,14 +4214,34 @@ async function startAiProcess(req) {
     aiLastExitCode = code;
     aiLastExitAt = new Date().toISOString();
     if (code === AI_EXIT_GPU_REQUIRED && !aiLastError) aiLastError = GPU_REQUIRED_MSG;
-    if (aiProcess === child) aiProcess = null;
-    clearAiPid(); // child is gone — the recorded PID is stale now
-    // The AI link is gone until the next child POSTs (#4): flip the health
-    // pill offline here so crashes, stops and force-kills all stop claiming
-    // 'AI Online'. A successful auto-restart flips it back on its first POST.
+    if (aiProcess === child) {
+      aiProcess = null;
+      // The standby flags belong to this child alone: a standby child that
+      // really exits is handled exactly as today, but its flags must not
+      // leak into the next child (contract 2026-12-21). The owed camera
+      // start dies with the child too.
+      standbyState.exited();
+      aiStandbyChildPids = [];
+    }
+    clearAiPid(); // child is gone: the recorded PID is stale now
+    // The AI link is gone until the next child POSTs (the health-pill fix):
+    // flip the health pill offline here so crashes, stops and force-kills
+    // all stop claiming 'AI Online'. A successful auto-restart flips it back
+    // on its first POST.
     liveData.aiStatus = 'offline';
+    // The camera can now be releasing: watch the real list so a start asked
+    // during the release waits for it and the page tells the truth. ANY exit
+    // of a camera program can leave the camera releasing (a camera error, a
+    // crash after the camera opened, or a clean end); begin() is a no-op
+    // while the stop or classroom path already watches, and the first list
+    // call proves a clean end free at once.
+    cameraRelease.begin();
+    void cameraRelease.check();
     // Crash auto-restart evaluates every exit; operator-driven exits are
-    // filtered out inside (see scheduleCrashAutoRestart).
+    // filtered out inside, with one exception: an exit after a camera error
+    // line still enters the camera branch even when a stop was in flight,
+    // and there the operator's stop wins (no retry is armed; see
+    // scheduleCrashAutoRestart).
     scheduleCrashAutoRestart(code);
   });
   child.on('error', (err) => {
@@ -3474,7 +4256,15 @@ async function startAiProcess(req) {
 // POST /api/ai/start — spawn the Python face-recognition service.
 // The spawn itself lives in the shared startAiProcess() above, which the
 // restart endpoint and the crash auto-restart reuse.
-app.post('/api/ai/start', requireAdminOrTeacher, async (req, res) => {
+app.post('/api/ai/start', requireTeacher, async (req, res) => {
+  // Measurement round W25 (2026-12-21): the receipt time anchors the click side
+  // of the click-to-open-line gap (the page's Start click happens just before).
+  console.log(`${aiStamp()} [AI] POST /api/ai/start received`);
+  // A classroom enrolment has the camera: a second reader now would fight
+  // it. The camera program comes back by itself when the enrolment ends.
+  if (classroomCaptureActive()) {
+    return res.status(409).json({ error: 'The camera is paused for a face enrolment and comes back by itself when it ends' });
+  }
   try {
     const { pid, startedAt } = await startAiProcess(req);
     return res.json({ success: true, pid, startedAt });
@@ -3493,8 +4283,21 @@ app.post('/api/ai/start', requireAdminOrTeacher, async (req, res) => {
 // port, so this waits for the real exit. Latches aiIntentionalStop first so
 // the exit is never mistaken for a crash. Resolves false when nothing is
 // running or the child ignored the kill for AI_STOP_GRACE_MS.
-const AI_STOP_GRACE_MS = 10 * 1000;
-function stopAiProcessAndWait() {
+const AI_STOP_GRACE_MS = 15 * 1000;
+// Stop the supervised child. Default: a standby child (contract 2026-12-21)
+// is NOT ended: the camera is closed with POST /camera/stop, the child stays
+// in standby (that is the point: the next Start skips the model load), and
+// the promise resolves true once the "[STANDBY] camera closed" line arrived
+// or GET /status answered closed (wait at most AI_STANDBY_STOP_WAIT_MS,
+// polling every AI_STANDBY_STATUS_POLL_MS). A stop not answered in time
+// falls back to ending the child as today, so the next Start spawns a fresh
+// one. With { fullExit: true } (the restart path) the child is ended as
+// today even when it is a standby child, so a restart still reloads
+// everything. For a child without standby lines nothing changes. Resolves
+// false when nothing is running or the child ignored the kill for
+// AI_STOP_GRACE_MS.
+function stopAiProcessAndWait(options = {}) {
+  const fullExit = options.fullExit === true;
   return new Promise((resolve) => {
     // An armed crash auto-restart must not outlive an operator stop/restart:
     // when no child is running this call is the ONLY thing standing between
@@ -3502,27 +4305,255 @@ function stopAiProcessAndWait() {
     cancelPendingAutoRestart();
     if (!aiProcess || aiProcess.exitCode !== null) return resolve(false);
     const child = aiProcess;
-    aiIntentionalStop = true; // consumed by the exit handler
     let settled = false;
+    let grace = null;
     const finish = (stopped) => {
       if (settled) return;
       settled = true;
-      clearTimeout(grace);
+      if (grace) clearTimeout(grace);
       resolve(stopped);
     };
-    const grace = setTimeout(() => finish(false), AI_STOP_GRACE_MS);
     // The shared spawn registered its own exit handler first, so by the time
     // this fires, aiProcess is already cleared and the pid file removed.
-    child.once('exit', () => finish(true));
-    try {
-      child.kill();
-    } catch (e) {
-      // The kill never landed: release the latch so a later crash can still
-      // auto-restart, and report failure.
-      aiIntentionalStop = false;
-      console.error('[AI] restart: stop failed:', e.message);
-      finish(false);
+    child.once('exit', () => {
+      // The child is gone, but on Windows it can linger on the process list
+      // for minutes while it still holds the camera: watch the real list so
+      // the page tells the truth and the next start waits for free.
+      cameraRelease.begin();
+      void cameraRelease.check();
+      finish(true);
+    });
+    const endStandbyByKill = () => {
+      // The standby stop was not answered in time (or the stop could not be
+      // asked at all): the child is stuck, so it is ended as today (whole
+      // tree) and the next Start spawns a fresh one. Same latch and grace
+      // as the clean-stop path below.
+      aiIntentionalStop = true; // consumed by the exit handler
+      grace = setTimeout(() => finish(false), AI_STOP_GRACE_MS);
+      try {
+        killTree(child);
+      } catch (e) {
+        // The kill never landed: release the latch so a later crash can
+        // still auto-restart, and report failure.
+        aiIntentionalStop = false;
+        console.error('[AI] standby stop: kill failed:', e.message);
+        finish(false);
+      }
+    };
+    if (standbyState.standby && !fullExit) {
+      // Standby keep-alive stop: close the camera only, keep the child. The
+      // intentional-stop latch is set first so a crash of the child while
+      // the stop is in flight is never mistaken for a crash to auto-restart
+      // against the operator's stop (the exit handler consumes it); when the
+      // child is KEPT (the success case, no exit happened) the latch is
+      // cleared again, so a later genuine crash still auto-restarts.
+      aiIntentionalStop = true;
+      // The newest intent wins (the server twin of standby.py's
+      // handle_camera_stop): a stop asked while a start is still pending
+      // cancels the owed start. No state reachable today has both set (the
+      // ready line consumed the owed start when it set standby), so this
+      // pins the invariant instead of changing any behaviour.
+      standbyState.stopAsked();
+      stopStandbyCamera(child).then((asked) => {
+        if (settled) return;
+        if (!asked) return endStandbyByKill();
+        waitStandbyCameraClosed(child, AI_STANDBY_STOP_WAIT_MS).then((closed) => {
+          if (settled) return;
+          if (closed) {
+            // Resolved true and the child is KEPT (or it ended during the
+            // wait, which the exit handler already handled with the latch).
+            aiIntentionalStop = false;
+            return finish(true);
+          }
+          endStandbyByKill();
+        });
+      });
+      return;
     }
+    aiIntentionalStop = true; // consumed by the exit handler
+    grace = setTimeout(() => finish(false), AI_STOP_GRACE_MS);
+    // Clean stop first (askAiToStopByItself below): the program releases the
+    // camera and exits. The kill is only the fallback for a program still
+    // alive after the wait.
+    askAiToStopByItself(child).finally(() => {
+      setTimeout(() => {
+        if (settled) return;
+        try {
+          killTree(child);
+        } catch (e) {
+          // The kill never landed: release the latch so a later crash can
+          // still auto-restart, and report failure.
+          aiIntentionalStop = false;
+          console.error('[AI] restart: stop failed:', e.message);
+          finish(false);
+        }
+      }, AI_CLEAN_STOP_WAIT_MS).unref();
+    });
+  });
+}
+
+// Ask the camera program to end by itself: POST /shutdown on its stream
+// server, with the bridge key. A camera program that is KILLED while it
+// waits for a frame keeps the camera until the driver lets go (a dead
+// process still holding it), and the next reader gets no picture (seen
+// 2026-12-21: three enrolment captures in a row without one).
+const AI_CLEAN_STOP_WAIT_MS = 8000;
+function askAiToStopByItself(child) {
+  const key = process.env.AI_BRIDGE_KEY;
+  if (!key || !child || child.exitCode !== null) return Promise.resolve(false);
+  return fetch(`http://127.0.0.1:${AI_PORT}/shutdown`, {
+    method: 'POST',
+    headers: { 'X-PRISM-Key': key },
+    signal: AbortSignal.timeout(2000),
+  }).then((r) => {
+    if (r.ok) console.log('[AI] clean stop asked: the camera program is releasing the camera');
+    return r.ok;
+  }, () => false);
+}
+
+// ── Standby camera program (contract 2026-12-21) ──────────────────────────
+// A standby child keeps its HTTP server on the stream port while it waits
+// with the camera closed. Every call carries the bridge key as X-PRISM-Key
+// and is bounded: a child that does not answer is treated as not answering,
+// never as an answer.
+
+// GET /status on our own standby child. Resolves the JSON camera field
+// ('closed' | 'open' | 'opening' | 'closing') or null when there is nothing
+// trustworthy to read (no live standby child, no key, an error, an odd
+// body). Callers must treat null as "no answer".
+function standbyCameraStatus() {
+  const key = process.env.AI_BRIDGE_KEY;
+  if (!key) return Promise.resolve(null);
+  return fetch(`http://127.0.0.1:${AI_PORT}/status`, {
+    headers: { 'X-PRISM-Key': key },
+    signal: AbortSignal.timeout(1500),
+  }).then((r) => (r.ok ? r.json() : null))
+    .then((j) => (j && typeof j.camera === 'string' ? j.camera : null), () => null);
+}
+
+// The release watch's standby probe: the answer only counts while OUR own
+// supervised child is alive AND is a standby program; anything else is null
+// and the watch falls back to the real process list. Of the JSON camera
+// values, "closed" frees the watch at once and "open" keeps it not free;
+// the two transient values ("opening", "closing") are answered as null so
+// the real list decides: during the opening window the server's own
+// tracking still says closed, so the list excludes our own child and a
+// second Start click runs idempotently into the standby start (its 409
+// already-open is accepted) instead of arming a start that would reopen
+// the camera after a later Stop.
+function askStandbyChildCamera() {
+  const child = aiProcess;
+  if (!child || child.exitCode !== null || !standbyState.standby) return Promise.resolve(null);
+  return standbyCameraStatus().then((camera) => {
+    if (camera === 'closed' || camera === 'open') return camera;
+    return null;
+  });
+}
+
+// True when a standby child's camera is open or opening RIGHT NOW, asked
+// live on the child's own status endpoint: the "[STANDBY] camera open" line
+// can lag the real open by a moment, and the tracked state alone would call
+// that window closed. Only reached when the tracked state already says
+// closed (aiCameraRunning covers tracked-open); a null answer (no key, no
+// answer) keeps the tracked verdict. "closing" is not busy here: the close
+// is the tail of a stop, and a save or an enrolment asked during it ends the
+// child (or waits for it) through the full-exit stop path anyway.
+async function standbyCameraBusyLive() {
+  const child = aiProcess;
+  if (!child || child.exitCode !== null || !standbyState.standby || standbyState.cameraOpen) return false;
+  const status = await standbyCameraStatus();
+  return status === 'open' || status === 'opening';
+}
+
+// POST /camera/start on the standby child's own port. True for the two
+// accepted answers: 202 (the open runs inside the program) and 409 (the
+// camera is already open or opening: the asked-for state is reached).
+function startStandbyCamera() {
+  const key = process.env.AI_BRIDGE_KEY;
+  if (!key) return Promise.resolve({ ok: false, status: 0, reason: 'AI_BRIDGE_KEY is not set' });
+  // Measurement round W25 (2026-12-21): sent and answer stamps split the ask
+  // round trip from the child's own open time (the open runs after the 202).
+  console.log(`${aiStamp()} [AI] POST /camera/start sent to the camera program`);
+  return fetch(`http://127.0.0.1:${AI_PORT}/camera/start`, {
+    method: 'POST',
+    headers: { 'X-PRISM-Key': key },
+    signal: AbortSignal.timeout(8000),
+  }).then(
+    (r) => {
+      console.log(`${aiStamp()} [AI] POST /camera/start answered HTTP ${r.status}`);
+      return { ok: r.status === 202 || r.status === 409, status: r.status, reason: '' };
+    },
+    () => {
+      console.log(`${aiStamp()} [AI] POST /camera/start got no answer`);
+      return { ok: false, status: 0, reason: 'the standby camera program did not answer' };
+    },
+  );
+}
+
+// POST /camera/stop on the standby child's own port. True for the two
+// closed answers: 200 (released and the stream stopped) and 409 (the camera
+// was already closed). The program itself ends when a release hangs (the
+// contract keeps that today's behaviour), so a hanging stop becomes a
+// child exit, not a stuck request.
+function stopStandbyCamera(child) {
+  const key = process.env.AI_BRIDGE_KEY;
+  if (!key || !child || child.exitCode !== null) return Promise.resolve(false);
+  return fetch(`http://127.0.0.1:${AI_PORT}/camera/stop`, {
+    method: 'POST',
+    headers: { 'X-PRISM-Key': key },
+    signal: AbortSignal.timeout(10000),
+  }).then((r) => {
+    if (r.ok || r.status === 409) {
+      console.log('[AI] standby camera stop asked: the camera program closes the camera and the child stays');
+      return true;
+    }
+    console.warn(`[AI] standby camera stop refused with HTTP ${r.status}`);
+    return false;
+  }, () => false);
+}
+
+// How long a standby stop may take to report the camera closed after the
+// POST /camera/stop was accepted, and how often GET /status is polled while
+// waiting (the "[STANDBY] camera closed" line ends the wait early).
+const AI_STANDBY_STOP_WAIT_MS = 10 * 1000;
+const AI_STANDBY_STATUS_POLL_MS = 500;
+
+// Wait (bounded) for the standby child to report the camera closed: the
+// "[STANDBY] camera closed" line on stdout (it clears standbyState.cameraOpen)
+// or GET /status answering closed, polled every 500 ms. Resolves true when
+// closed, when the child ended by itself, or false when the wait ran out.
+function waitStandbyCameraClosed(child, ms) {
+  const deadline = Date.now() + ms;
+  return new Promise((resolve) => {
+    const tick = async () => {
+      if (child.exitCode !== null) return resolve(true); // ended by itself: nothing left to keep
+      if (!standbyState.cameraOpen) return resolve(true); // the closed line arrived
+      const closedByStatus = await standbyCameraStatus().then((camera) => camera === 'closed', () => false);
+      if (child.exitCode !== null || !standbyState.cameraOpen || closedByStatus) return resolve(true);
+      if (Date.now() >= deadline) return resolve(false);
+      setTimeout(tick, AI_STANDBY_STATUS_POLL_MS).unref();
+    };
+    tick();
+  });
+}
+
+// The child process ids directly under a pid (Windows only): the release
+// watch must exclude the whole standby child from the real list. With the
+// one-process start the interpreter has no children, so this resolves []
+// there; the pyvenv.cfg fallback (a launcher spawns the interpreter) is the
+// case it still covers. Resolves [] on any failure; the watch then excludes
+// the caller pid alone and the next status answer heals the state anyway.
+// One bounded query, run once per standby child.
+function listChildPids(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || os.platform() !== 'win32') return Promise.resolve([]);
+  return new Promise((resolve) => {
+    exec('powershell -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_Process -Filter \'ParentProcessId=' + pid + '\').ProcessId"', { windowsHide: true, timeout: 10000 }, (err, stdout) => {
+      if (err && !stdout) { resolve([]); return; }
+      const pids = String(stdout).split(/\r?\n/)
+        .map((s) => parseInt(s.trim(), 10))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      resolve(pids);
+    });
   });
 }
 
@@ -3534,10 +4565,16 @@ app.post('/api/ai/restart', requireAdminOrTeacher, async (req, res) => {
   if (aiRestartInProgress) {
     return res.status(409).json({ error: 'A restart is already in progress' });
   }
+  if (classroomCaptureActive()) {
+    return res.status(409).json({ error: 'The camera is paused for a face enrolment and comes back by itself when it ends' });
+  }
   aiRestartInProgress = true;
   try {
     if (aiProcess && aiProcess.exitCode === null) {
-      const stopped = await stopAiProcessAndWait();
+      // fullExit: a standby child must be FULLY ended here (contract
+      // 2026-12-21): restart still reloads everything, so /shutdown is
+      // asked, the real exit is awaited and a fresh child spawns below.
+      const stopped = await stopAiProcessAndWait({ fullExit: true });
       if (!stopped) {
         return res.status(500).json({ error: 'Existing AI process did not exit; try POST /api/ai/stop or DELETE /api/ai/process' });
       }
@@ -3556,31 +4593,79 @@ app.post('/api/ai/restart', requireAdminOrTeacher, async (req, res) => {
   }
 });
 
+// End a program we started WITH everything it started. A Python program of
+// this project is one process since the one-process start; only the
+// pyvenv.cfg fallback still runs two (the small launcher of the virtual
+// environment and the interpreter behind it), and ending the launcher alone
+// leaves the interpreter running (2026-12-21: a camera program and an
+// enrolment helper stayed alive as orphans after a kill). taskkill /T ends
+// the whole tree, which also covers pre-round orphans. None of these throws.
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  killPidTree(child.pid);
+}
+
+// Same for a bare process id (an orphan found by its port).
+function killPidTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (os.platform() === 'win32') {
+    exec(`taskkill /PID ${pid} /T /F`, { windowsHide: true }, () => {});
+    return;
+  }
+  try { process.kill(pid, 'SIGKILL'); } catch (_) { /* already gone */ }
+}
+
+// The synchronous form, for the exit hook of the back end (nothing async
+// runs there).
+function killTreeSync(child) {
+  if (!child || child.exitCode !== null) return;
+  if (os.platform() === 'win32' && Number.isInteger(child.pid)) {
+    try { execSync(`taskkill /PID ${child.pid} /T /F`, { windowsHide: true, timeout: 3000 }); } catch (_) { /* already gone */ }
+    return;
+  }
+  try { child.kill(); } catch (_) { /* already gone */ }
+}
+
+// Stop the enrolment helper cleanly: it answers POST /shutdown by exiting
+// (the complete and cancel routes already do this). A helper whose launcher
+// is merely ended keeps answering the capture script, which then never sees
+// a refused post and never ends by itself. The fallback after the wait ends
+// the helper's whole tree.
+const HELPER_EXIT_WAIT_MS = 2000;
+function stopHelperByItself(session) {
+  const child = session && session.child;
+  if (!child || child.exitCode !== null) return;
+  if (!session.port) { killTree(child); return; }
+  fetch(`http://127.0.0.1:${session.port}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(2000) })
+    .catch(() => {})
+    .finally(() => setTimeout(() => killTree(child), HELPER_EXIT_WAIT_MS).unref());
+}
+
 // POST /api/ai/stop — terminate the running Python child.
-app.post('/api/ai/stop', requireAdminOrTeacher, (req, res) => {
+app.post('/api/ai/stop', requireTeacher, async (req, res) => {
   // Explicit operator intent: cancel any pending crash auto-restart first.
-  // Done before the not-running check on purpose — that branch is exactly
-  // the stop-vs-auto-restart race window (#2): child already dead, 3s timer
-  // still armed, operator clicking Stop must not be answered with a respawn.
+  // Done before the not-running check on purpose: that branch is exactly the
+  // stop-vs-auto-restart race window (#2): child already dead, timer still
+  // armed, an operator's Stop must not be answered with a respawn.
   cancelPendingAutoRestart();
   if (!aiProcess || aiProcess.exitCode !== null) {
     return res.status(404).json({ error: 'AI service is not running' });
   }
   const pid = aiProcess.pid;
-  aiIntentionalStop = true; // the exit handler consumes this: an explicit stop never auto-restarts
-  try {
-    // On Windows, SIGTERM is mapped to a terminate; this typically works.
-    // For really stuck cases the admin can fall back to the force-kill below.
-    aiProcess.kill();
-    clearAiPid(); // the exit handler removes it too — belt and braces
-    liveData.aiStatus = 'offline'; // link is going down; the exit handler also flips it (#4)
-    logAudit(req.actor.id, 'ai.stop', null, { pid });
-    return res.json({ success: true, pid });
-  } catch (e) {
-    aiIntentionalStop = false; // kill never landed: a later crash may still auto-restart
-    console.error('[AI stop] failed:', e);
-    return res.status(500).json({ error: e.message || 'Failed to stop AI service' });
+  // The clean stop, the same one the restart and the enrolment pause use:
+  // the program releases the camera and exits; ending its whole tree is only
+  // the fallback. stopAiProcessAndWait sets the intentional-stop latch.
+  const stopped = await stopAiProcessAndWait();
+  if (!stopped) {
+    return res.status(500).json({ error: 'The camera program did not stop; try again' });
   }
+  // A standby stop KEEPS the child alive on purpose (contract 2026-12-21):
+  // its pid file stays with the live child; a real exit removes it (the
+  // exit handler and this belt-and-braces line for the ended child).
+  if (!(aiProcess && aiProcess.exitCode === null)) clearAiPid();
+  liveData.aiStatus = 'offline'; // the exit handler also flips it (#4); a standby child shows Offline
+  logAudit(req.actor.id, 'ai.stop', null, { pid });
+  return res.json({ success: true, pid });
 });
 
 // DELETE /api/ai/process — force-kill whatever holds the AI stream port (#15).
@@ -3605,7 +4690,7 @@ app.delete('/api/ai/process', requireAdmin, (req, res) => {
       if (aiProcess && aiProcess.exitCode === null && aiProcess.pid === portPid) {
         aiIntentionalStop = true;
       }
-      process.kill(portPid, 'SIGTERM');
+      killPidTree(portPid);
       console.log(`[AI] Force-killed PID ${portPid} holding port ${AI_PORT} (by admin ${req.actor.id})`);
       liveData.aiStatus = 'offline'; // whatever POSTed is now dead (#4)
       logAudit(req.actor.id, 'ai.force_kill', null, { pid: portPid, port: AI_PORT });
@@ -3682,20 +4767,26 @@ async function spawnCliEnroll(req, res, student_id) {
     return;
   }
 
-  // Don't allow concurrent enrollments alongside the recognition script.
-  // Both grab the same webcam (/dev/video0) and would deadlock.
-  if (aiProcess && aiProcess.exitCode === null) {
+  // One reader of the camera at a time: a recognition camera actually
+  // running blocks the enrolment, and a standby child whose camera is open
+  // or opening right now counts too (asked live, since the
+  // "[STANDBY] camera open" line can lag the real open). A standby child
+  // waiting with the camera closed holds nothing (contract 2026-12-21) and
+  // reloads its face prints at every camera open, so the fresh enrolment is
+  // recognized when the camera starts again: no refusal for that case.
+  if (aiCameraRunning(aiProcess) || (await standbyCameraBusyLive())) {
     res.status(409).json({ error: 'Stop the AI service first before enrolling' });
     return;
   }
 
-  const { aiDir, pythonExe } = aiPaths();
+  const { aiDir } = aiPaths();
+  const py = pythonCommand();
   const script = path.join(aiDir, 'enroll_student.py');
   if (!fs.existsSync(script)) { res.status(500).json({ error: 'Enrollment script missing' }); return; }
 
-  console.log(`[AI] enroll: camera=${maskCameraSource(cameraSourceArg)}`);
-  const child = spawn(pythonExe, [
-    '-u', script,
+  console.log(`[AI] enroll: camera=${maskCameraSource(cameraSourceArg)} (one process: ${path.basename(py.cmd)})`);
+  const child = spawn(py.cmd, [
+    ...py.args, script,
     '--name', student.full_name,
     '--class', student.class_section?.name || 'Unknown',
     // UUID bridge (#18): enroll_student.py stores this as student_uuid next to
@@ -3720,6 +4811,15 @@ async function spawnCliEnroll(req, res, student_id) {
   const release = () => { if (cliEnrollChild === child) cliEnrollChild = null; };
   child.on('exit', release);
   child.on('error', release);
+  // When the enrolment program ends, its camera can keep releasing for
+  // minutes like any camera program: begin the release watch so a start
+  // asked during the release waits with the true sentence and fires by
+  // itself when the camera is free (the stop path, the classroom path and
+  // the recognition child's exit all do the same).
+  child.on('exit', () => {
+    cameraRelease.begin();
+    void cameraRelease.check();
+  });
 
   let stdout = '';
   let stderr = '';
@@ -3763,16 +4863,192 @@ async function spawnCliEnroll(req, res, student_id) {
 // /api/ai/enroll above) stays untouched for machines without the helper.
 
 // Module-level single-session state: only one browser enrollment at a time.
-let enrollSession = null; // { id, studentId, studentName, studentClass, child, port, startedAt }
+let enrollSession = null; // { id, studentId, studentName, studentClass, child, captureChild?, port, startedAt, lastActivityAt }
 // True while POST /api/ai/enroll/session is between its "already active"
 // check and assigning enrollSession (helper startup takes seconds). Claimed
 // synchronously, so a double-click or two admins cannot each spawn a helper.
 let enrollSessionStarting = false;
 
+// A session idles from its last frame, complete or classroom-capture call.
+// Past ENROLL_SESSION_IDLE_MS (5 minutes, matching the helper's own
+// --idle-timeout 300) the session is torn down, so one abandoned session
+// can never block every later enrollment with 409 "already active". Checked
+// at the top of each session route and every minute on the timer below.
+// captureChild (the classroom capture script) is killed too when present.
+function dropStaleEnrollSession(now = Date.now()) {
+  const session = enrollSession;
+  if (!session || !isEnrollSessionStale(session, now, ENROLL_SESSION_IDLE_MS)) return;
+  console.log(`[AI:enroll-session] dropped stale session for ${session.studentName} (idle for over ${Math.round(ENROLL_SESSION_IDLE_MS / 1000)}s)`);
+  if (session.child && session.child.exitCode === null) {
+    stopHelperByItself(session);
+  }
+  // The shared end-of-enrollment hook removes the classroom preview file
+  // and stops the capture script cleanly (the helper is already gone, so the
+  // script ends by itself on its refused post) and puts the camera program
+  // back once that script has exited. A capture script killed outright keeps
+  // the camera until the driver lets go.
+  afterEnrollmentEnded(session);
+  enrollSession = null;
+}
+
+// Refresh the idle clock: called when the session is created and on every
+// frame, complete or classroom-capture call for that session.
+function touchEnrollSession(sessionId) {
+  if (enrollSession && enrollSession.id === sessionId) {
+    enrollSession.lastActivityAt = new Date().toISOString();
+  }
+}
+
+setInterval(() => {
+  dropStaleEnrollSession();
+  checkClassroomCaptureHealth();
+}, 60 * 1000).unref();
+
+// One place for every end-of-enrollment path (cancel, successful complete,
+// stale drop): stop the classroom capture child and start the camera
+// program again when the enrolment paused it. The browser-enrolment
+// session's lifecycle and the classroom-capture flow share this exact hook
+// name.
+function afterEnrollmentEnded(session) {
+  if (!session) return;
+  if (session.wasRunning) {
+    // The camera program was running before the enrolment paused it: bring
+    // it back (once: the flag is cleared here), and only after the capture
+    // script has released the camera.
+    session.wasRunning = false;
+    restartPausedCamera(session.actorId, 'enrolment ended', session.captureChild);
+  } else {
+    stopClassroomCapture(session);
+  }
+}
+
+// True while a classroom enrolment's capture script is running: the camera
+// is theirs and the recognition program must stay off it.
+function classroomCaptureActive() {
+  return !!(enrollSession && enrollSession.captureChild && enrollSession.captureChild.exitCode === null);
+}
+
+// Bring the camera program back after a classroom enrolment paused it.
+// Fire and forget: the answer that triggered it never waits or fails on
+// this. Guarded like an operator restart so the two can never overlap.
+function restartPausedCamera(actorId, reason, captureChild) {
+  const start = () => {
+    // A standby child waiting with the camera closed is not "already back":
+    // its camera must be asked open again (contract 2026-12-21).
+    if (aiCameraRunning(aiProcess)) return; // already back
+    if (aiRestartInProgress) {
+      console.log('[AI:enroll-camera] not started again: a restart is already in progress');
+      return;
+    }
+    aiRestartInProgress = true;
+    // The come-back begins a fresh run of the camera program: fresh
+    // camera-retry budget, like a user start.
+    aiCameraRetries = 0;
+    (async () => {
+      try {
+        const { pid } = await startAiProcess(null, { oweStart: true }); // the come-back owes the camera start
+        logAudit(actorId || null, 'ai.start', null, { pid, reason });
+        console.log(`[AI:enroll-camera] camera program started again (${reason}), pid ${pid}`);
+      } catch (e) {
+        console.error('[AI:enroll-camera] camera program could not be started again:', e.message);
+      } finally {
+        aiRestartInProgress = false;
+      }
+    })();
+  };
+  // The camera program starts only once the capture script has really
+  // exited: two readers of one camera give a picture to neither.
+  if (captureChild && captureChild.exitCode === null) {
+    stopClassroomCapture({ child: null, captureChild });
+  }
+  waitForExitThen(captureChild || null, ENROLL_CAPTURE_EXIT_WAIT_MS + 2000, start);
+}
+
+// Wait (bounded) for a child that is exiting by itself, then continue.
+function waitForExitThen(child, ms, next) {
+  if (!child || child.exitCode !== null) { next(); return; }
+  let done = false;
+  const go = () => { if (!done) { done = true; next(); } };
+  child.once('exit', go);
+  setTimeout(go, ms).unref();
+}
+
+// The capture side of a classroom session is over before the page is done
+// with it (a capture error, a silent camera, a crashed script): the error
+// text stays on the session for GET /api/ai/enroll/progress, the helper and
+// the capture script are stopped, and the camera program comes back at
+// once, whatever the page does next.
+function endClassroomCapture(session, text) {
+  if (!session) return;
+  if (text && !session.captureError) session.captureError = text;
+  const capture = stopClassroomCapture(session);
+  if (session.wasRunning) {
+    session.wasRunning = false;
+    restartPausedCamera(session.actorId, 'classroom capture ended early', capture);
+  }
+}
+
+// Stop the classroom capture side cleanly. The helper goes first: with
+// nobody to answer, the capture script ends by itself on its next frame (its
+// post is refused) and releases the camera through its own exit path. A
+// script still alive after ENROLL_CAPTURE_EXIT_WAIT_MS is killed (it is
+// stuck, not reading). Returns the capture child while it is still
+// exiting, else null.
+const ENROLL_CAPTURE_EXIT_WAIT_MS = 8000;
+function stopClassroomCapture(session) {
+  if (!session) return null;
+  if (session.child && session.child.exitCode === null) {
+    stopHelperByItself(session);
+  }
+  const capture = session.captureChild;
+  if (!capture || capture.exitCode !== null) return null;
+  // When the capture script has really ended, its camera may still be
+  // releasing (a lingering process can hold it for minutes on Windows):
+  // start the release watch so a paused camera program starts by itself
+  // when the camera is free.
+  capture.once('exit', () => {
+    cameraRelease.begin();
+    void cameraRelease.check();
+  });
+  // The stop signal: closing the script's stdin ends it at its next step,
+  // whatever its helper is still doing. A script still alive after
+  // ENROLL_CAPTURE_EXIT_WAIT_MS is ended with its whole tree (it is stuck,
+  // not reading).
+  session.captureStopAsked = true;
+  if (capture.stdin && !capture.stdin.writableEnded) {
+    try { capture.stdin.end(); } catch (_) { /* already closed */ }
+  }
+  setTimeout(() => {
+    if (capture.exitCode === null) {
+      console.warn('[AI:enroll-capture] the capture script did not end by itself: stopping it');
+      killTree(capture);
+    }
+  }, ENROLL_CAPTURE_EXIT_WAIT_MS).unref();
+  return capture;
+}
+
+// A classroom capture that goes silent is a stuck camera read. Checked on
+// every progress read and every minute on the timer, so a dead camera never
+// leaves the enrolment hanging until the 5 minute rule.
+function checkClassroomCaptureHealth(now = Date.now()) {
+  const session = enrollSession;
+  if (!session) return;
+  const text = captureSilenceError(session, now);
+  if (!text) return;
+  console.warn(`[AI:enroll-capture] ${text}: ending the capture side by itself`);
+  endClassroomCapture(session, text);
+}
+
 // Matches enroll_student.py's default --captures (5). The helper announces
 // the authoritative per-frame count; this is only what /api/ai/enroll/session
 // returns so the UI can show a target before the first frame arrives.
 const ENROLL_REQUIRED_CAPTURES = 5;
+
+// Guided-enrollment poses, one banked capture per pose in this order (same
+// list as ai-service/edge/enroll_pose.py's POSE_ORDER). /api/ai/enroll/complete
+// writes the helper's per-pose prints under these names into
+// enrolled_students.json as pose_embeddings.
+const ENROLL_POSE_ORDER = ['front', 'left', 'right', 'up', 'down'];
 
 // enroll_server.py prints "ENROLL_READY port=<P>" on stdout once its HTTP
 // server is listening, and refuses without CUDA/DirectML by printing
@@ -3850,12 +5126,67 @@ function localEnrollTimestamp(d) {
 
 // If Express exits while a helper is up, take the helper down with it so no
 // headless Python process outlives the server (the helper also idle-exits
-// after 10 minutes on its own).
+// after 5 minutes on its own via --idle-timeout 300).
 process.on('exit', () => {
+  // The back end is going down: no armed timer may outlive it (the timers
+  // would die with the process anyway; this keeps the hook explicit about
+  // the crash auto-restart and camera retry).
+  cancelPendingAutoRestart();
   if (enrollSession && enrollSession.child.exitCode === null) {
-    try { enrollSession.child.kill(); } catch (_) { /* best effort */ }
+    killTreeSync(enrollSession.child);
   }
+  if (enrollSession && enrollSession.captureChild && enrollSession.captureChild.exitCode === null) {
+    killTreeSync(enrollSession.captureChild);
+  }
+  // The recognition child too (finding 5, review W9b): the signal handlers
+  // below ask it to stop by itself first; this bounded tree kill is the
+  // fallback for a child that ignored the ask, and the only end for a hard
+  // crash that never ran a signal handler. No-op when nothing is running.
+  killTreeSync(aiProcess);
 });
+
+// Signals (Ctrl+C in the console, a service stop): the back end's own end
+// ends the recognition child too (finding 5, review W9b; the contract says
+// /shutdown is used when the back end itself ends). The child is asked to
+// stop by itself so it releases the camera (fire-and-forget), the enrolment
+// helper the same way, and no armed respawn timer may outlive the process.
+// The exit hook above is the bounded fallback for whatever is left. The wait
+// is bounded at AI_SIGNAL_EXIT_WAIT_MS (at most 3 s) and ends early the
+// moment the recognition child (the camera holder) is gone; a second signal
+// ends the process at once.
+const AI_SIGNAL_EXIT_WAIT_MS = 3000;
+let signalExitStarted = false;
+function endBySignal(signal) {
+  // What the signal demands: the POSIX convention (128 + signal number),
+  // so a wrapper can tell a Ctrl+C end from a service stop.
+  const exitCode = signal === 'SIGINT' ? 128 + 2 : 128 + 15;
+  if (signalExitStarted) {
+    process.exit(exitCode);
+    return;
+  }
+  signalExitStarted = true;
+  cancelPendingAutoRestart();
+  aiIntentionalStop = true; // the child's exit while we die is never a crash: nobody respawns
+  const child = aiProcess;
+  if (child && child.exitCode === null) {
+    askAiToStopByItself(child); // fire-and-forget: the program releases the camera and exits
+  }
+  if (enrollSession && enrollSession.child && enrollSession.child.exitCode === null) {
+    stopHelperByItself(enrollSession); // fire-and-forget shutdown, the helper's own fallback inside
+  }
+  const tick = () => {
+    const recognitionAlive = !!(aiProcess && aiProcess.exitCode === null);
+    if (recognitionAlive && Date.now() < signalExitDeadline) {
+      setTimeout(tick, 200);
+      return;
+    }
+    process.exit(exitCode);
+  };
+  const signalExitDeadline = Date.now() + AI_SIGNAL_EXIT_WAIT_MS;
+  tick();
+}
+process.on('SIGINT', () => endBySignal('SIGINT'));
+process.on('SIGTERM', () => endBySignal('SIGTERM'));
 
 // POST /api/ai/enroll/session - start a browser-enrollment session for one
 // student. Admin-only, same reasoning as POST /api/ai/enroll: this path ends
@@ -3896,6 +5227,8 @@ app.post('/api/ai/enroll/session', requireAdmin, async (req, res) => {
 
   // One helper at a time. A session whose helper already died does not block
   // a new one; the frame endpoint clears the stale state on its next call.
+  // A session idle past 5 minutes is dropped right here instead of blocking.
+  dropStaleEnrollSession();
   if (enrollSessionStarting || (enrollSession && enrollSession.child.exitCode === null)) {
     return res.status(409).json({ error: 'An enrollment session is already active' });
   }
@@ -3915,27 +5248,78 @@ app.post('/api/ai/enroll/session', requireAdmin, async (req, res) => {
 // Spawn the helper and wait for it to come up. Only called with
 // enrollSessionStarting held by the route above.
 async function startEnrollSession(req, res, student) {
+  // source: 'browser' (default) captures from the admin's own browser
+  // camera; 'classroom' captures from the recognition camera (CAMERA_INDEX).
+  // A classroom session pauses the camera program first and waits for its
+  // real exit: one reader of the camera at a time. Browser sessions stay
+  // deliberately allowed while the recognition AI runs (the admin's browser
+  // camera is a different device).
+  const source = req.body && req.body.source === 'classroom' ? 'classroom' : 'browser';
+  const cameraSourceArg = cameraSource();
 
-  // Not blocked while the recognition AI runs: enrollment uses the admin's
-  // browser camera, not the classroom webcam the AI child holds.
-
+  // Every file check comes BEFORE the camera program is paused, so a
+  // refused start never leaves it stopped.
   const settings = await getAppSettings(); // det_size from Admin settings (cached, fail-safe default 320)
-  const { aiDir, pythonExe } = aiPaths();
+  const { aiDir } = aiPaths();
+  const py = pythonCommand();
   const script = path.join(aiDir, 'enroll_server.py');
-  if (!fs.existsSync(pythonExe)) {
+  if (!fs.existsSync(py.cmd)) {
     return res.status(500).json({
-      error: `Python venv not found at ${pythonExe}. Run "python -m venv venv" + "pip install -r requirements.txt" inside ai-service/edge first.`,
+      error: `Python venv not found at ${py.cmd}. Run "python -m venv venv" + "pip install -r requirements.txt" inside ai-service/edge first.`,
     });
   }
   if (!fs.existsSync(script)) {
     return res.status(500).json({ error: 'Enrollment helper missing (ai-service/edge/enroll_server.py)' });
   }
+  // The capture script must exist before the helper starts: a classroom
+  // session without it is refused up front.
+  const captureScript = path.join(aiDir, 'enroll_capture_classroom.py');
+  if (source === 'classroom' && !fs.existsSync(captureScript)) {
+    return res.status(500).json({ error: 'Classroom capture script missing (ai-service/edge/enroll_capture_classroom.py)' });
+  }
 
-  const child = spawn(pythonExe, [
-    '-u', script,
+  // An operator restart in flight would start the camera program a moment
+  // from now: let it finish first, so the pause below sees the real state.
+  if (source === 'classroom') {
+    const restartDeadline = Date.now() + 15000;
+    while (aiRestartInProgress && Date.now() < restartDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  // One reader of the camera at a time: a classroom session pauses the
+  // camera program and waits for its real exit. A standby child waiting
+  // with the camera closed holds no camera (contract 2026-12-21): the
+  // pause below then only runs when the camera is actually open, and the
+  // stop asks the standby child to close it (the child stays).
+  const wasRunning = aiCameraRunning(aiProcess);
+  if (source === 'classroom' && wasRunning) {
+    const pausedPid = aiProcess.pid;
+    const stopped = await stopAiProcessAndWait();
+    if (!stopped) {
+      // The old child is still dying: the camera comes back the moment it
+      // is really gone, so a refused enrolment never leaves it stopped.
+      const dying = aiProcess;
+      if (dying && dying.exitCode === null) {
+        dying.once('exit', () => restartPausedCamera(req.actor.id, 'the camera program did not stop for the enrolment'));
+      } else {
+        restartPausedCamera(req.actor.id, 'the camera program did not stop for the enrolment');
+      }
+      return res.status(503).json({ error: 'The camera program could not be stopped for the enrolment' });
+    }
+    logAudit(req.actor.id, 'ai.stop', null, { pid: pausedPid, reason: 'face-enroll-pause' });
+  }
+
+  console.log(`[AI] enroll-server start (one process: ${path.basename(py.cmd)})`);
+  const child = spawn(py.cmd, [
+    ...py.args, script,
     // Port 0 = the helper picks a free ephemeral port and announces it on
     // stdout, so there is no fixed port to collide with.
     '--port', '0',
+    // 5 minutes idle = a helper whose server died exits by itself instead of
+    // lingering as an orphaned GPU-model process (enroll_server.py's own
+    // default is 600; 300 matches ENROLL_SESSION_IDLE_MS).
+    '--idle-timeout', '300',
     '--det-size', String(settings.det_size),
   ], {
     cwd: aiDir,
@@ -3996,30 +5380,146 @@ async function startEnrollSession(req, res, student) {
   });
 
   if (!outcome.ok) {
-    try { child.kill(); } catch (_) { /* already gone */ }
+    killTree(child);
     if (outcome.reason === 'exit' && outcome.gpu) {
       // Same hardware refusal as the CLI path: surface the real reason
       // instead of a generic "failed to start".
+      if (source === 'classroom' && wasRunning) restartPausedCamera(req.actor.id, 'enrolment could not start');
       return res.status(503).json({ error: GPU_REQUIRED_MSG });
     }
+    if (source === 'classroom' && wasRunning) restartPausedCamera(req.actor.id, 'enrolment could not start');
     return res.status(500).json({
       error: 'Enrollment helper failed to start',
       stderr: outcome.reason === 'error' ? String(outcome.message || '') : stderrTail.slice(-500),
     });
   }
 
+  const sessionId = `es_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   enrollSession = {
-    id: `es_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
+    id: sessionId,
     studentId: student.id,
     studentName: student.full_name,
     studentClass: student.class_section?.name || 'Unknown',
     child,
     port: outcome.port,
     startedAt: new Date().toISOString(),
+    lastActivityAt: new Date().toISOString(),
+    actorId: req.actor.id,
   };
 
+  if (source === 'classroom') {
+    // Classroom capture: the helper banks a capture whenever the head
+    // is in the pose it asks for; this script keeps feeding frames until
+    // done. The card watches the helper's live /stream route through
+    // GET /api/ai/enroll/stream; nothing is ever written to disk.
+    enrollSession.wasRunning = wasRunning;
+    enrollSession.progress = null;      // last JSON progress line of the capture script
+    enrollSession.captureError = null;  // text after a CAPTURE_ERROR line
+    enrollSession.captureDone = false;  // CAPTURE_DONE seen on stdout
+    enrollSession.lastProgressAt = null;
+    enrollSession.captureStartedAt = Date.now(); // the silence check counts from here
+
+    let captureChild = null;
+    try {
+      console.log(`[AI] enroll-capture start (one process: ${path.basename(py.cmd)})`);
+      captureChild = spawn(py.cmd, [
+        ...py.args, captureScript,
+        '--helper-port', String(outcome.port),
+      ], {
+        cwd: aiDir,
+        windowsHide: true,
+        // stdin is a pipe: closing it is the back end's stop signal (the
+        // script ends at its next step, whatever its helper is still doing).
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // CAMERA_INDEX travels by environment (it may hold credentials),
+        // the same value the recognition child gets as --camera.
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', CAMERA_INDEX: cameraSourceArg },
+      });
+    } catch (e) {
+      // Spawn itself refused (bad arguments): take the helper down, end the
+      // session cleanly and put the camera back if the enrolment paused it.
+      console.error('[AI:enroll-capture] spawn failed:', e.message);
+      killTree(child);
+      afterEnrollmentEnded(enrollSession);
+      enrollSession = null;
+      return res.status(500).json({ error: 'Classroom capture could not be started' });
+    }
+    enrollSession.captureChild = captureChild;
+
+    // Tail the capture script: JSON lines refresh session.progress (read by
+    // GET /api/ai/enroll/progress), CAPTURE_ERROR keeps the session alive so
+    // the page can read the error, CAPTURE_DONE flips the done flag.
+    let lineBuf = '';
+    const handleCaptureLine = (l) => {
+      console.log(`[AI:enroll-capture:stdout] ${l}`);
+      if (!enrollSession || enrollSession.id !== sessionId) return; // session already ended
+      if (l.startsWith('CAPTURE_ERROR')) {
+        const text = l.replace(/^CAPTURE_ERROR\s*/, '').trim() || 'Classroom camera capture failed';
+        // The session record stays so the page reads the reason through
+        // /progress; the capture side ends now and the camera comes back.
+        endClassroomCapture(enrollSession, text);
+        return;
+      }
+      if (l.startsWith('CAPTURE_DONE')) {
+        enrollSession.captureDone = true;
+        return;
+      }
+      const t = l.trim();
+      if (t.startsWith('{')) {
+        try {
+          enrollSession.progress = JSON.parse(t);
+          enrollSession.lastProgressAt = Date.now();
+        } catch (_) { /* partial line: the next one wins */ }
+      }
+    };
+    captureChild.stdout.on('data', (d) => {
+      lineBuf += d.toString();
+      const lines = lineBuf.split(/\r?\n/);
+      lineBuf = lines.pop() || '';
+      lines.filter(Boolean).forEach(handleCaptureLine);
+    });
+    captureChild.stderr.on('data', (d) => {
+      d.toString().split(/\r?\n/).filter(Boolean).forEach((l) => console.warn(`[AI:enroll-capture:stderr] ${l}`));
+    });
+    captureChild.on('exit', (code, signal) => {
+      console.log(`[AI:enroll-capture] capture script exited code=${code} signal=${signal}`);
+      // Before CAPTURE_DONE an exit is never wanted (a crash, a dead camera,
+      // a CAPTURE_ERROR line already stored): say why, end the capture side
+      // and bring the camera back without waiting for the page.
+      if (enrollSession && enrollSession.id === sessionId && !enrollSession.captureDone) {
+        const ended = () => {
+          // A stop the back end asked for (stdin closed) is not a crash: the
+          // caller that asked already handles the camera program.
+          if (enrollSession && enrollSession.id === sessionId && !enrollSession.captureDone && !enrollSession.captureStopAsked) {
+            const text = enrollSession.captureError
+              || `The classroom camera capture stopped unexpectedly (exit code ${code})`;
+            endClassroomCapture(enrollSession, text);
+          }
+        };
+        // stdout can land a moment after the exit event: give a clean exit
+        // a tick to deliver its CAPTURE_DONE line before calling it a crash.
+        if (code === 0) setTimeout(ended, 500);
+        else ended();
+      }
+    });
+    captureChild.on('error', (e) => {
+      console.error('[AI:enroll-capture] spawn error:', e.message);
+      if (enrollSession && enrollSession.id === sessionId && !enrollSession.captureError) {
+        endClassroomCapture(enrollSession, 'Classroom camera capture could not be started');
+      }
+    });
+
+    return res.json({
+      session_id: sessionId,
+      student_name: student.full_name,
+      required_captures: ENROLL_REQUIRED_CAPTURES,
+      source: 'classroom',
+      camera_label: describeCameraSource(cameraSourceArg),
+    });
+  }
+
   return res.json({
-    session_id: enrollSession.id,
+    session_id: sessionId,
     student_name: student.full_name,
     required_captures: ENROLL_REQUIRED_CAPTURES,
   });
@@ -4028,13 +5528,20 @@ async function startEnrollSession(req, res, student) {
 // POST /api/ai/enroll/frame - relay one browser-camera frame to the helper.
 // Body: { session_id, image, mode? } where image is a data URL or a raw
 // base64 JPEG and mode is 'preview' (default) or 'capture'. The helper's
-// verdict JSON is relayed to the client unchanged, status code included.
+// verdict JSON is relayed to the client unchanged, status code included;
+// alongside the verdict fields it now carries the guided-pose answer
+// (next_pose, pose_measured, pose_ok, pose_hint, banked, done). Banking is
+// decided by the helper (verdict ok AND the asked pose held), so this
+// route handles no pose state of its own: it forwards mode and passes the
+// pose fields straight through.
 app.post('/api/ai/enroll/frame', requireAdmin, async (req, res) => {
+  dropStaleEnrollSession(); // an idle session is dropped here, before this frame is relayed
   const { session_id, image, mode } = req.body || {};
   if (!session_id || !image) return res.status(400).json({ error: 'session_id and image required' });
   if (!enrollSession || enrollSession.id !== session_id) {
     return res.status(404).json({ error: 'No active enrollment session' });
   }
+  touchEnrollSession(session_id);
   if (enrollSession.child.exitCode !== null) {
     enrollSession = null; // dead helper: drop the stale session
     return res.status(410).json({ error: 'Enrollment helper stopped; start again' });
@@ -4057,6 +5564,51 @@ app.post('/api/ai/enroll/frame', requireAdmin, async (req, res) => {
   }
 });
 
+// The recognition camera session uses the face prints loaded at its start
+// or its last camera open, so after a successful enrollment a child whose
+// camera is RUNNING must be restarted to see the new face, with the camera
+// coming back (the reload owes the camera start). A standby child waiting
+// with the camera closed reloads its face prints at every camera open
+// (contract 2026-12-21): nothing to restart for it, and the operator's stop
+// keeps the camera closed. Same internal stop and start the /api/ai/restart
+// route uses (full exit, then a fresh spawn), but fire and forget: the
+// enrollment answer never waits on it and a failure is only logged. The
+// aiRestartInProgress guard is shared so an operator restart and this
+// reload can never overlap.
+function reloadAiAfterEnroll(actorId, studentId) {
+  if (!aiCameraRunning(aiProcess)) return; // not running the camera: nothing to reload
+  if (aiRestartInProgress) {
+    console.log('[AI:enroll-reload] skipped: a restart is already in progress');
+    return;
+  }
+  aiRestartInProgress = true;
+  (async () => {
+    try {
+      console.log('[AI:enroll-reload] restarting the recognition child so it picks up the new face');
+      // Re-checked inside the async step: the child may have exited (operator
+      // stop, crash) while this reload was being scheduled.
+      if (!(aiProcess && aiProcess.exitCode === null)) return;
+      // fullExit: the child must be FULLY ended (a standby child with its
+      // camera open included; the guard above already skipped a waiting
+      // standby child), so the fresh spawn loads the new face prints.
+      await stopAiProcessAndWait({ fullExit: true });
+      if (aiProcess && aiProcess.exitCode === null) {
+        console.error('[AI:enroll-reload] the running child did not exit; not spawning a replacement');
+        return;
+      }
+      // oweStart: the reload stands for a running AI; the fresh standby
+      // child opens its camera by itself on the ready line.
+      const { pid } = await startAiProcess(null, { oweStart: true });
+      logAudit(actorId, 'ai.restart', studentId, { pid, reason: 'face-enrolled' });
+      console.log(`[AI:enroll-reload] recognition child restarted, pid ${pid}`);
+    } catch (e) {
+      console.error('[AI:enroll-reload] failed (the enrollment itself was saved):', e.message);
+    } finally {
+      aiRestartInProgress = false;
+    }
+  })();
+}
+
 // POST /api/ai/enroll/complete - ask the helper to finalize the captures
 // into one 512-float embedding, then write enrolled_students.json with EXACTLY
 // the semantics of enroll_student.py (add_student / --overwrite): the entry
@@ -4065,11 +5617,13 @@ app.post('/api/ai/enroll/frame', requireAdmin, async (req, res) => {
 // class, timestamp and UUID refreshed; otherwise it is appended with
 // max(existing ids)+1. Admin-only.
 app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
+  dropStaleEnrollSession();
   const { session_id } = req.body || {};
   if (!session_id) return res.status(400).json({ error: 'session_id required' });
   if (!enrollSession || enrollSession.id !== session_id) {
     return res.status(404).json({ error: 'No active enrollment session' });
   }
+  touchEnrollSession(session_id);
   if (enrollSession.child.exitCode !== null) {
     enrollSession = null;
     return res.status(410).json({ error: 'Enrollment helper stopped; start again' });
@@ -4090,11 +5644,28 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
     return res.status(finalizeRes.status).json(finalizeData);
   }
 
-  // Contract: 200 { embedding: [512 floats], captures }.
+  // Contract: 200 { embedding: [512 floats], pose_embeddings: { pose: [512] },
+  // captures }.
   const embedding = Array.isArray(finalizeData.embedding) ? finalizeData.embedding : null;
   if (!embedding || embedding.length !== 512 || embedding.some((n) => typeof n !== 'number' || !Number.isFinite(n))) {
     return res.status(500).json({ error: 'Enrollment helper returned an invalid embedding' });
   }
+  // Guided-pose prints from the helper's finalize answer: one 512-float
+  // vector per banked pose (all five once the guided flow is done). Only
+  // well-formed vectors under known pose names are kept; without any usable
+  // print the record degrades to the average alone, which the recognition
+  // loader already reads as front-only.
+  const poseEmbeddings = {};
+  if (finalizeData.pose_embeddings && typeof finalizeData.pose_embeddings === 'object') {
+    for (const pose of ENROLL_POSE_ORDER) {
+      const vec = finalizeData.pose_embeddings[pose];
+      if (Array.isArray(vec) && vec.length === 512
+          && vec.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+        poseEmbeddings[pose] = vec;
+      }
+    }
+  }
+  const hasPoseEmbeddings = Object.keys(poseEmbeddings).length > 0;
   if (enrollSession !== session) {
     // The session was cancelled while finalize was in flight; discard the
     // embedding instead of writing it for a cancelled enrollment.
@@ -4130,6 +5701,15 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
         // UUID (we always have one, so the link can never be erased here).
         const existing = students[idx];
         existing.embedding = embedding;
+        // Guided enrollment: replace the per-pose prints with this
+        // enrollment's set. Without any usable print from the helper (not
+        // expected), drop the stale ones: a record must never mix a fresh
+        // average with outdated pose vectors.
+        if (hasPoseEmbeddings) {
+          existing.pose_embeddings = poseEmbeddings;
+        } else {
+          delete existing.pose_embeddings;
+        }
         existing.class = session.studentClass;
         existing.enrolled_at = enrolledAt;
         existing.student_uuid = session.studentId;
@@ -4138,14 +5718,21 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
         // add_student branch: max(id)+1, not count+1, so ids of removed
         // entries are never reissued.
         const newId = Math.max(...students.map((s) => Number(s.id) || 0), 0) + 1;
-        students.push({
+        const newStudent = {
           id: newId,
           name: session.studentName,
           class: session.studentClass,
           student_uuid: session.studentId,
           embedding,
           enrolled_at: enrolledAt,
-        });
+        };
+        // Guided enrollment: store the per-pose prints alongside the average
+        // so recognition can match a turned face against the print captured
+        // in that pose.
+        if (hasPoseEmbeddings) {
+          newStudent.pose_embeddings = poseEmbeddings;
+        }
+        students.push(newStudent);
         result = { replaced: false, id: newId };
       }
       // Same save rule as enroll_student.save_database: indent 2, raw UTF-8
@@ -4162,15 +5749,30 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
   }
 
   // Tell the helper to exit (best effort: it also exits by itself after
-  // answering shutdown, and idles out after 10 minutes regardless), then
+  // answering shutdown, and idles out after 5 minutes regardless), then
   // drop the session state.
   try { await fetch(`http://127.0.0.1:${session.port}/shutdown`, { method: 'POST' }); } catch (_) { /* already gone */ }
   enrollSession = null;
   logAudit(req.actor.id, 'face.enroll', session.studentId, { name: session.studentName });
+  // The faces file just changed on disk and the recognition child reads it
+  // only at startup: let a running child reload (fire and forget) and tell
+  // the page so it can say so.
+  const cameraReloading = !!(aiProcess && aiProcess.exitCode === null);
+  // A classroom enrolment paused the camera program: it is started again by
+  // the line after the next one (the flag is read before that clears it).
+  const cameraRestarting = !!session.wasRunning;
+  reloadAiAfterEnroll(req.actor.id, session.studentId);
+  // Classroom flow: bring the paused camera program back when the enrolment
+  // started with it running (the reload above only covers a running child;
+  // at this point a classroom camera is stopped by design). Also removes
+  // the preview file and stops the capture child.
+  afterEnrollmentEnded(session);
   return res.json({
     success: true,
     replaced: writeResult.replaced,
     message: `Enrolled ${session.studentName}`,
+    camera_reloading: cameraReloading,
+    camera_restarting: cameraRestarting,
   });
 });
 
@@ -4178,6 +5780,7 @@ app.post('/api/ai/enroll/complete', requireAdmin, async (req, res) => {
 // session: tell the helper to shut down (best effort, it also idle-exits on
 // its own) and drop the session state. Admin-only like the other routes.
 app.delete('/api/ai/enroll/session', requireAdmin, async (req, res) => {
+  dropStaleEnrollSession(); // an idle session never lingers into this cancel
   const { session_id } = req.body || {};
   if (!session_id) return res.status(400).json({ error: 'session_id required' });
   if (!enrollSession || enrollSession.id !== session_id) {
@@ -4189,9 +5792,130 @@ app.delete('/api/ai/enroll/session', requireAdmin, async (req, res) => {
     await fetch(`http://127.0.0.1:${session.port}/shutdown`, { method: 'POST' });
   } catch (_) {
     // Helper already gone or unreachable: kill the child as a fallback.
-    try { session.child.kill(); } catch (_) { /* nothing left to do */ }
+    killTree(session.child);
   }
+  // Shared end-of-enrollment hook: stop the classroom capture child, remove
+  // its preview file, restart the camera program when it was paused.
+  afterEnrollmentEnded(session);
   return res.json({ cancelled: true });
+});
+
+// GET /api/ai/enroll/progress - classroom-capture status for the active
+// session (admin-only). The page polls it while the Python capture script
+// feeds the helper: the fields are the helper's last /frame answer relayed
+// by the capture script (verdict, counts, next_pose, pose_hint), flattened
+// here, plus the capture error and the clock of the last progress line.
+app.get('/api/ai/enroll/progress', requireAdmin, (req, res) => {
+  dropStaleEnrollSession(); // an idle session is dropped before this read
+  checkClassroomCaptureHealth(); // a silent classroom capture ends by itself
+  const session_id = String(req.query.session_id || '');
+  if (!enrollSession || enrollSession.id !== session_id) {
+    return res.status(404).json({ error: 'No active enrollment session' });
+  }
+  touchEnrollSession(session_id); // the capture loop counts as activity
+  const p = enrollSession.progress || {};
+  return res.json({
+    verdict: typeof p.verdict === 'string' ? p.verdict : null,
+    det_score: typeof p.det_score === 'number' ? p.det_score : null,
+    captures: typeof p.captures === 'number' ? p.captures : null,
+    required: typeof p.required === 'number' ? p.required : null,
+    next_pose: typeof p.next_pose === 'string' ? p.next_pose : null,
+    pose_hint: typeof p.pose_hint === 'string' ? p.pose_hint : null,
+    done: p.done === true || enrollSession.captureDone === true,
+    error: enrollSession.captureError || null,
+    last_frame_at: enrollSession.lastProgressAt || null,
+  });
+});
+
+// GET /api/ai/enroll/ticket?session_id= - a short-lived pass-key for the
+// enrolment stream (2026-12-21): the card's live picture is an <img>, and an
+// img cannot send the usual Authorization header. Same scheme as
+// /api/camera-ticket: the same STREAM_TICKET_SECRET and HMAC algorithm,
+// signed through enrollStream.js so the signed message names this stream's
+// purpose and the two streams' tickets are not interchangeable. Staff-only
+// (admin/teacher) through the usual Authorization header. Fails closed:
+// without the secret no key is issued.
+app.get('/api/ai/enroll/ticket', requireAdminOrTeacher, (req, res) => {
+  const secret = process.env.STREAM_TICKET_SECRET || '';
+  if (!secret) {
+    return res.status(503).json({ error: 'Stream pass-keys are not configured (STREAM_TICKET_SECRET is unset)' });
+  }
+  dropStaleEnrollSession(); // an idle session is dropped before this read
+  const session_id = String(req.query.session_id || '');
+  if (!session_id || !enrollSession || enrollSession.id !== session_id) {
+    return res.status(404).json({ error: 'No active enrollment session' });
+  }
+  touchEnrollSession(session_id); // the stream mount counts as activity
+  const exp = Math.floor(Date.now() / 1000) + enrollStream.TICKET_TTL_SECONDS;
+  return res.json({
+    // The card puts this straight into the img src (through aiUrl).
+    url: `/api/ai/enroll/stream?session_id=${encodeURIComponent(session_id)}&exp=${exp}&sig=${enrollStream.signTicket(secret, exp)}`,
+    expiresAt: new Date(exp * 1000).toISOString(),
+  });
+});
+
+// GET /api/ai/enroll/stream?session_id=&exp=&sig= - pipe the classroom
+// capture's live MJPEG stream from the helper to the browser. The ticket
+// replaces the Authorization header an <img> cannot send; the session must
+// still be live. The helper's /stream answers the same multipart/
+// x-mixed-replace body the recognition stream uses (and 503 with a plain
+// sentence while no picture is fresh); that status and body are relayed, so
+// the card's img errors and retries exactly as it does on any other failure.
+app.get('/api/ai/enroll/stream', async (req, res) => {
+  const secret = process.env.STREAM_TICKET_SECRET || '';
+  if (!secret) {
+    return res.status(503).json({ error: 'Stream pass-keys are not configured (STREAM_TICKET_SECRET is unset)' });
+  }
+  if (!enrollStream.verifyTicket(secret, req.query.exp, String(req.query.sig || ''))) {
+    return res.status(403).json({ error: 'Invalid or expired stream ticket' });
+  }
+  dropStaleEnrollSession();
+  const session_id = String(req.query.session_id || '');
+  if (!enrollSession || enrollSession.id !== session_id) {
+    return res.status(404).json({ error: 'No active enrollment session' });
+  }
+  touchEnrollSession(session_id); // the stream counts as activity
+  const bridgeKey = process.env.AI_BRIDGE_KEY || '';
+  if (!bridgeKey) {
+    return res.status(503).json({ error: 'The AI bridge key is not configured (AI_BRIDGE_KEY is unset)' });
+  }
+  const session = enrollSession;
+  // AbortSignal on the response's close: the browser leaving (navigation,
+  // reload, unmount) must end the fetch to the helper at once, or the
+  // helper would keep one stream thread per forgotten connection.
+  const upstreamAbort = new AbortController();
+  res.on('close', () => upstreamAbort.abort());
+  let upstream;
+  try {
+    upstream = await fetch(`http://127.0.0.1:${session.port}/stream`, {
+      method: 'GET',
+      headers: { 'X-PRISM-Key': bridgeKey },
+      signal: upstreamAbort.signal,
+    });
+  } catch (_) {
+    // The helper died between the liveness check above and this call.
+    if (enrollSession && enrollSession.id === session.id) enrollSession = null;
+    return res.status(410).json({ error: 'Enrollment helper stopped; start again' });
+  }
+  const contentType = String(upstream.headers.get('content-type') || '');
+  if (!upstream.ok || !contentType.startsWith('multipart/x-mixed-replace')) {
+    // The helper's own answer (403 key refusal, 503 no fresh picture yet):
+    // relay status and body so the img errors and the reason stays readable.
+    const body = await upstream.text().catch(() => '');
+    return res.status(upstream.status).set('Content-Type', contentType || 'application/json').send(body);
+  }
+  res.status(200);
+  res.set('Content-Type', contentType);
+  res.set('Cache-Control', 'no-cache, no-store, private, must-revalidate');
+  res.set('Pragma', 'no-cache');
+  res.flushHeaders();
+  // undici's fetch body is a web stream: wrap it for pipe. An upstream
+  // error must never crash the process (an 'error' event with no listener
+  // would), and the res 'close' handler above aborts the fetch on leave.
+  const { Readable } = require('stream');
+  Readable.fromWeb(upstream.body)
+    .on('error', () => { try { res.destroy(); } catch (_) { /* already gone */ } })
+    .pipe(res);
 });
 
 // ── Parent Absence Email Digest — in-process scheduler ────────────────────
@@ -4263,6 +5987,9 @@ app.listen(PORT, () => {
   console.log('    POST   /api/ai/enroll/frame   → Browser enroll frame (admin)');
   console.log('    POST   /api/ai/enroll/complete → Finish browser enroll (admin)');
   console.log('    DELETE /api/ai/enroll/session → Cancel browser enroll (admin)');
+  console.log('    GET    /api/ai/enroll/progress → Classroom capture status (admin)');
+  console.log('    GET    /api/ai/enroll/ticket   → Enrolment stream pass-key (staff)');
+  console.log('    GET    /api/ai/enroll/stream   → Classroom capture live stream (ticket)');
   console.log('═══════════════════════════════════════════════════');
   console.log('');
   console.log('Waiting for AI face recognition data...');

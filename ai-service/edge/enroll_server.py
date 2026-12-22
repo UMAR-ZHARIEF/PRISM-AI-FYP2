@@ -16,11 +16,20 @@ Wire protocol with the spawner (Express):
     execution provider, gpu_check prints the GPU_REQUIRED marker to stderr
     and the process exits with code 3 (see the gpu_check.py docstring for
     the exact wire contract with server.js).
+  - Preview stream (2026-12-21): the classroom capture program POSTs each
+    overlay JPEG to /preview_frame and this helper serves the newest one at
+    GET /stream as an MJPEG stream exactly like the recognition program's
+    (multipart/x-mixed-replace, one X-Captured-At part header, about 25 ms
+    between parts, 503 with a plain sentence while no frame has arrived in
+    the last 3 s). Both routes are machine-to-machine: they require the
+    shared bridge key in the X-PRISM-Key header (AI_BRIDGE_KEY) and fail
+    closed, the same scheme as the recognition program's POST /shutdown.
 
 Privacy stance (same as enroll_student.py): frames exist in RAM only. This
-process never writes an image anywhere; only the averaged 512-d embedding
-leaves this process, handed back over HTTP. Express (a separate package)
-owns writing enrolled_students.json; this helper never touches that file.
+process never writes an image anywhere; only 512-d embeddings leave this
+process (the averaged vector plus one print per guided pose), handed back
+over HTTP. Express (a separate package) owns writing
+enrolled_students.json; this helper never touches that file.
 
 Usage:
     py enroll_server.py --port 0 [--idle-timeout 600] [--det-size 640]
@@ -28,17 +37,21 @@ Usage:
 
 import argparse
 import base64
+import hmac
 import json
+import os
 import sys
 import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
 
 import cv2
 import numpy as np
 
 import gpu_check
+from enroll_pose import POSE_ORDER, classify_pose, measure_pose, pose_hint
 
 # Force UTF-8 on stdout/stderr so the ENROLL_READY line and INIT logs survive
 # being spawned by Node.js / Express on Windows (the default cp1252 codepage
@@ -50,30 +63,76 @@ try:
 except Exception:
     pass  # older Pythons or unusual stream types; best effort
 
-REQUIRED_CAPTURES = 5          # same sample count enroll_student.py averages
+# Guided enrollment: one capture is banked per pose of POSE_ORDER (front,
+# left, right, up, down), so the required count is the pose list length.
+REQUIRED_CAPTURES = len(POSE_ORDER)
 MIN_DET_SCORE = 0.5            # same quality gate as enroll_student.py's 'c' key
-CAPTURE_DEDUPE_SECONDS = 0.5   # double-click guard between banked captures
+CAPTURE_DEDUPE_SECONDS = 0.5   # double-capture guard between banked captures
+
+# ── Classroom capture's live preview stream (RAM only) ────────────────────
+# The newest overlay JPEG the capture program handed over, served at /stream.
+# Frames exist here only as these variables, replaced by the next POST; this
+# process never writes an image anywhere.
+_preview_lock = threading.Lock()
+_preview_jpeg = None            # newest JPEG bytes, or None before the first
+_preview_captured_at = None     # X-Captured-At value (microseconds, as sent)
+_preview_at_monotonic = None    # time.monotonic() of the newest frame's arrival
+PREVIEW_FRESH_SECONDS = 3.0     # the stream refuses to start on an older frame
+STREAM_PART_PAUSE_SECONDS = 0.025  # about 25 ms between parts, like the
+                                   # recognition program's stream loop
+
+
+def build_stream_part(jpeg_bytes, captured):
+    """One complete multipart part as a single bytes buffer.
+
+    Pure and module-level so tests can pin the exact wire format, the same
+    fix the recognition program's stream got (face_recognition.py
+    build_stream_part): the handler writes this with ONE self.wfile.write,
+    because several small sends can each wait for the client's delayed ACK
+    and cost hundreds of milliseconds in the browser. The part is the
+    boundary line, Content-Type, X-Captured-At (the frame's capture time in
+    microseconds as the capture program sent it, only when known),
+    Content-Length, the JPEG bytes and the closing line.
+    """
+    part = b'--FRAME\r\nContent-Type: image/jpeg\r\n'
+    if captured:
+        part += (f'X-Captured-At: {captured}\r\n').encode('ascii')
+    part += f'Content-Length: {len(jpeg_bytes)}\r\n\r\n'.encode()
+    return part + jpeg_bytes + b'\r\n'
 
 
 class EnrollSession:
     """One in-memory enrollment session (one helper process per enrollment).
 
     Everything lives here in RAM only: frames are decoded, evaluated, and
-    dropped; only 512-d embeddings are retained until /finalize averages
-    them. Nothing in this class is ever written to disk.
+    dropped; only 512-d embeddings are retained, one banked capture per
+    guided pose, until /finalize averages them. Nothing in this class is
+    ever written to disk.
     """
 
     def __init__(self):
         # Serializes InsightFace inference AND banking: FaceAnalysis is not
         # thread-safe, and the dedupe timestamp must move in the same step
-        # as the append or two racing captures could both pass the guard.
+        # as the bank or two racing captures could both pass the guard.
         self.lock = threading.Lock()
-        self.embeddings = []            # banked 512-d vectors, capture order preserved
+        self.banked = {}                # pose -> 512-d vector, one capture per pose
         self.last_bank_monotonic = 0.0  # time.monotonic() of the last banked capture
 
     @property
     def captures(self):
-        return len(self.embeddings)
+        return len(self.banked)
+
+    @property
+    def next_pose(self):
+        """First pose of POSE_ORDER without a banked capture (None when done)."""
+        for pose in POSE_ORDER:
+            if pose not in self.banked:
+                return pose
+        return None
+
+    def banked_in_order(self):
+        """Banked poses as a list, in guided capture order."""
+        return [pose for pose in POSE_ORDER if pose in self.banked]
 
 
 session = EnrollSession()
@@ -154,7 +213,18 @@ def _idle_watchdog(idle_timeout):
 
 
 class EnrollHandler(BaseHTTPRequestHandler):
-    """HTTP surface for the browser-driven enrollment flow (via Express)."""
+    """HTTP surface for the enrollment flow.
+
+    Express relays the browser's frames and reads progress; the classroom
+    capture program (enroll_capture_classroom.py) POSTs the live overlay
+    stream and the /stream route serves it back to the page.
+    """
+
+    # TCP_NODELAY, the recognition stream's delayed-ACK fix: with Nagle on,
+    # a small send can wait up to about 200 ms (Windows) for the client's
+    # delayed ACK, and the stream parts then lag behind by hundreds of
+    # milliseconds in the browser.
+    disable_nagle_algorithm = True
 
     # ── plumbing ─────────────────────────────────────────────────────────
 
@@ -181,6 +251,17 @@ class EnrollHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b'{}'
         return json.loads(raw.decode('utf-8'))
 
+    def _bridge_key_ok(self):
+        """The machine-to-machine check for the capture program's routes.
+
+        Same scheme as the recognition program's POST /shutdown: the caller
+        presents the shared bridge key in the X-PRISM-Key header and the
+        route fails closed when AI_BRIDGE_KEY is unset or wrong.
+        """
+        key = os.environ.get('AI_BRIDGE_KEY', '')
+        given = self.headers.get('X-PRISM-Key', '')
+        return bool(key) and hmac.compare_digest(key, given)
+
     def _fail(self, exc):
         # A bad frame or a bug must never take the server thread down: the
         # full trace goes to stderr for the human, the caller gets a
@@ -198,11 +279,21 @@ class EnrollHandler(BaseHTTPRequestHandler):
         try:
             self._touch()
             if self.path == '/health':
-                self._send_json(200, {
-                    "ready": True,
-                    "captures": session.captures,
-                    "required": REQUIRED_CAPTURES,
-                })
+                # Same guided-pose progress fields as /frame, minus the
+                # per-frame measurement fields (pose_measured/pose_ok/
+                # pose_hint describe one measured frame; /health measures
+                # nothing itself).
+                with session.lock:
+                    self._send_json(200, {
+                        "ready": True,
+                        "captures": session.captures,
+                        "required": REQUIRED_CAPTURES,
+                        "next_pose": session.next_pose,
+                        "banked": session.banked_in_order(),
+                        "done": session.captures >= REQUIRED_CAPTURES,
+                    })
+            elif urlparse(self.path).path == '/stream':
+                self._handle_stream()
             else:
                 self._send_json(404, {"error": f"unknown path: {self.path}"})
         except Exception as exc:
@@ -213,6 +304,8 @@ class EnrollHandler(BaseHTTPRequestHandler):
             self._touch()
             if self.path == '/frame':
                 self._handle_frame()
+            elif self.path == '/preview_frame':
+                self._handle_preview_frame()
             elif self.path == '/finalize':
                 self._handle_finalize()
             elif self.path == '/shutdown':
@@ -223,6 +316,90 @@ class EnrollHandler(BaseHTTPRequestHandler):
             self._fail(exc)
 
     # ── endpoint bodies ──────────────────────────────────────────────────
+
+    def _handle_preview_frame(self):
+        """Bank the newest overlay JPEG from the capture program (RAM only).
+
+        The body is the raw JPEG bytes; X-Captured-At carries the frame's
+        capture time in microseconds since the epoch (the same format the
+        recognition stream's part header uses), echoed back per stream part
+        so the page can measure the stream delay itself. PRIVACY: the bytes
+        live only in the module variables below and are replaced by the next
+        frame; nothing is ever written to disk.
+        """
+        if not self._bridge_key_ok():
+            self._send_json(403, {"error": "wrong or missing bridge key"})
+            return
+        length = int(self.headers.get('Content-Length') or 0)
+        if length <= 0:
+            self._send_json(400, {"error": "no JPEG body"})
+            return
+        jpeg = self.rfile.read(length)
+        captured = (self.headers.get('X-Captured-At') or '').strip()
+        if not captured.isdigit():
+            captured = None  # an unparseable stamp is simply not echoed
+        global _preview_jpeg, _preview_captured_at, _preview_at_monotonic
+        with _preview_lock:
+            _preview_jpeg = jpeg
+            _preview_captured_at = captured
+            _preview_at_monotonic = time.monotonic()
+        self._send_json(200, {"ok": True})
+
+    def _handle_stream(self):
+        """Serve the newest overlay JPEG as MJPEG, like the recognition one.
+
+        Multipart parts exactly as face_recognition.py's StreamHandler
+        writes them (boundary FRAME, Content-Type per part, X-Captured-At
+        when the frame's capture time is known, about 25 ms between parts).
+        Before the first part the route answers 503 with one plain sentence
+        while no frame has arrived in the last PREVIEW_FRESH_SECONDS; a
+        stream that goes stale mid-connection is closed, so the page's img
+        retries instead of freezing on an old picture forever.
+        """
+        if not self._bridge_key_ok():
+            self._send_json(403, {"error": "wrong or missing bridge key"})
+            return
+        with _preview_lock:
+            fresh = (_preview_jpeg is not None
+                     and _preview_at_monotonic is not None
+                     and time.monotonic() - _preview_at_monotonic
+                     <= PREVIEW_FRESH_SECONDS)
+        if not fresh:
+            self._send_json(503, {
+                "error": "No enrolment picture has arrived in the last 3 seconds.",
+            })
+            return
+        self.send_response(200)
+        self.send_header('Cache-Control', 'no-cache, no-store, private, must-revalidate')
+        self.send_header('Pragma', 'no-cache')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=FRAME')
+        self.end_headers()
+        # The multipart answer has begun: an unexpected error below must not
+        # try to send a JSON body over it (the browser only sees a broken
+        # stream, which is exactly what the img's error path handles).
+        self._responded = True
+        try:
+            while True:
+                with _preview_lock:
+                    jpeg = _preview_jpeg
+                    captured = _preview_captured_at
+                    arrived = _preview_at_monotonic
+                if jpeg is None or arrived is None or \
+                        time.monotonic() - arrived > PREVIEW_FRESH_SECONDS:
+                    # The capture stopped delivering: end the stream so the
+                    # page's img errors and retries (or stops) instead of
+                    # showing a frozen picture forever.
+                    return
+                # ONE send per picture: one buffer, one write
+                # (build_stream_part, the recognition stream's fix).
+                self.wfile.write(build_stream_part(jpeg, captured))
+                time.sleep(STREAM_PART_PAUSE_SECONDS)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            # Browser closed the connection (page navigation, reload,
+            # retry): exit this handler cleanly so the server can accept
+            # new connections, same as the recognition stream.
+            return
 
     def _handle_frame(self):
         body = self._read_json_body()
@@ -245,6 +422,12 @@ class EnrollHandler(BaseHTTPRequestHandler):
             faces = _app.get(frame)
             count = len(faces)
 
+            # Guided pose read: only meaningful for the single-face case;
+            # with no face or several faces there is no subject to measure.
+            pose_measured = None
+            pose_yaw = None
+            pose_pitch = None
+
             if count == 0:
                 verdict, det_score, bbox = 'no_face', None, None
             elif count > 1:
@@ -260,18 +443,33 @@ class EnrollHandler(BaseHTTPRequestHandler):
                 det_score = float(face.det_score)
                 bbox = _bbox_xywh(face.bbox)
                 verdict = 'ok' if det_score >= MIN_DET_SCORE else 'low_confidence'
+                measured = measure_pose(face, frame.shape[1], frame.shape[0])
+                if measured:
+                    pose_yaw = measured['yaw']
+                    pose_pitch = measured['pitch']
+                    pose_measured = classify_pose(pose_yaw, pose_pitch)
 
-            if mode == 'capture' and verdict == 'ok':
+            next_pose = session.next_pose
+            pose_ok = (pose_measured is not None
+                       and pose_measured == next_pose)
+            hint = pose_hint(next_pose, pose_measured, pose_yaw, pose_pitch)
+
+            # A capture banks only on a clear single face held in the asked
+            # pose; anything else answers why and banks nothing.
+            if mode == 'capture' and verdict == 'ok' and pose_ok:
                 now = time.monotonic()
                 # A capture landing < 0.5s after the previous bank is treated
-                # as preview (dedupe for double-clicks): the browser fires
-                # two POSTs with the same pose, and banking both would weight
-                # one instant twice in the averaged embedding.
+                # as preview (dedupe for double fires): the browser retries
+                # quickly, and banking both would weight one instant twice.
                 if now - session.last_bank_monotonic >= CAPTURE_DEDUPE_SECONDS:
-                    session.embeddings.append(face.embedding)  # 512-d, RAM only
+                    session.banked[pose_measured] = face.embedding  # 512-d, RAM only
                     session.last_bank_monotonic = now
 
+            # Read after this frame's bank, so a capture that banked one
+            # pose already names the pose asked next.
+            next_pose = session.next_pose
             captures = session.captures
+            banked_list = session.banked_in_order()
 
         self._send_json(200, {
             "faces": count,
@@ -281,6 +479,11 @@ class EnrollHandler(BaseHTTPRequestHandler):
             "captures": captures,
             "required": REQUIRED_CAPTURES,
             "done": captures >= REQUIRED_CAPTURES,
+            "next_pose": next_pose,
+            "pose_measured": pose_measured,
+            "pose_ok": pose_ok,
+            "pose_hint": hint,
+            "banked": banked_list,
         })
 
     def _handle_finalize(self):
@@ -296,14 +499,31 @@ class EnrollHandler(BaseHTTPRequestHandler):
 
             # Same math as the tail of enroll_student.py's capture_embeddings:
             # average the samples for robustness, then normalize to unit
-            # length so recognition can compare embeddings by cosine.
-            avg_embedding = np.mean(session.embeddings, axis=0)
+            # length so recognition can compare embeddings by cosine. The
+            # average stays in the answer (and in the stored record) for old
+            # readers and the command-line path; the per-pose prints ride
+            # alongside as pose_embeddings, one normalized 512-d vector per
+            # banked pose (all five once the guided flow is done).
+            banked_vectors = [session.banked[pose] for pose in POSE_ORDER
+                              if pose in session.banked]
+            avg_embedding = np.mean(banked_vectors, axis=0)
             norm = np.linalg.norm(avg_embedding)
             if norm > 0:
                 avg_embedding = avg_embedding / norm
 
+            pose_embeddings = {}
+            for pose in POSE_ORDER:
+                if pose not in session.banked:
+                    continue
+                vec = np.asarray(session.banked[pose], dtype=np.float64)
+                vec_norm = np.linalg.norm(vec)
+                if vec_norm > 0:
+                    vec = vec / vec_norm
+                pose_embeddings[pose] = [float(x) for x in vec]
+
         self._send_json(200, {
             "embedding": [float(x) for x in avg_embedding],
+            "pose_embeddings": pose_embeddings,
             "captures": captures,
         })
         # Deliberately no exit here: Express calls /shutdown when it is done,

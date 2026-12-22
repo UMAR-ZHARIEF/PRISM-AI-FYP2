@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 import gpu_check
-from camera_source import describe_source, open_capture, parse_source
+from camera_source import CameraError, describe_source, open_capture, parse_source, release_capture
 
 # ── InsightFace Setup ─────────────────────────────────────────────────────────
 
@@ -178,7 +178,15 @@ def capture_embeddings(app, camera_index=0, num_captures=5, delay_between=1.0,
         numpy.ndarray: Averaged 512-d embedding, or None if failed
     """
     label = describe_source(camera_index)
-    cap = open_capture(camera_index)
+    try:
+        cap = open_capture(camera_index)
+    except CameraError as e:
+        # One machine-readable line first, so the back end can show the true
+        # cause; the existing error lines and the None return stay as they are.
+        print(f"[CAMERA_ERROR] {e}", flush=True)
+        print(f"[ERROR] Cannot open {label}")
+        print(f"[ERROR] {e}")
+        return None
 
     if not cap.isOpened():
         print(f"[ERROR] Cannot open {label}")
@@ -288,8 +296,18 @@ def capture_embeddings(app, camera_index=0, num_captures=5, delay_between=1.0,
                 else:
                     time.sleep(delay_between)
     
-    cap.release()
-    cv2.destroyAllWindows()
+    # The release runs with a limit: with some drivers it never returns. On
+    # a timeout the enrolment is NOT lost: print the machine-readable timeout
+    # line (the classroom capture prints the same one) and fall through, so
+    # main() saves the averaged embedding and this process ends by itself
+    # right after (the OS frees the device even when the driver kept the
+    # release). The window teardown is skipped on this path: a driver that
+    # wedged the release can hang the destroy call too.
+    if not release_capture(cap):
+        print("CAPTURE_RELEASE_TIMEOUT", flush=True)
+        print("[INFO] The camera driver did not answer the release; ending anyway.")
+    else:
+        cv2.destroyAllWindows()
     
     if len(embeddings) == 0:
         print("[ERROR] No embeddings captured.")
@@ -387,6 +405,11 @@ def main():
         # Re-enrollment: replace in place, keep the id, and refresh the class
         # in case the student moved sections since the first enrollment.
         existing["embedding"] = embedding.tolist()
+        # This tool captures frontal samples only and writes no pose prints;
+        # drop any stale guided-enrollment prints so the record cannot mix a
+        # fresh average with outdated per-pose vectors (the loader reads a
+        # record without pose_embeddings as front-only).
+        existing.pop("pose_embeddings", None)
         existing["class"] = args.class_name
         existing["enrolled_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         # Link/update the Supabase UUID only when one was provided, so a

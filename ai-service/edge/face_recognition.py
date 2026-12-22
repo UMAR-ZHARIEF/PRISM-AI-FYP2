@@ -48,20 +48,36 @@ try:
 except Exception:
     pass  # older Pythons or unusual stream types — best effort
 
+# ── Standby mode (PRISM_STANDBY=1) ──────────────────────────────────────────
+# The back end spawns this program with PRISM_STANDBY=1 when the models
+# should be loaded once and the camera then opened and closed on demand
+# (Start AI shows a picture in under 5 seconds; contract-standby.md). The
+# flag is read once here: without it every standby line below stays inside
+# an `if STANDBY` branch and the program behaves exactly as before (load,
+# open, run, exit). The import sits before the heavy third-party imports so
+# the [TIME] clock starts with the process.
+STANDBY = os.environ.get('PRISM_STANDBY') == '1'
+if STANDBY:
+    from standby import Standby, Timings, handle_camera_start, handle_camera_stop, handle_status
+    _standby = None  # created by run_standby before the stream server starts
+
 import requests
 
 import cv2
 import numpy as np
 
 import gpu_check
-from camera_source import describe_source, open_capture, parse_source
+from camera_source import CameraError, LAST_OPEN_INFO, describe_source, open_capture, parse_source, release_capture
+from camera_feed import FeedMetrics, FrameReader, frame_brightness, set_steady_rate, stream_part_header
+from enroll_pose import POSE_ORDER
 from tiled_detect import get_faces_tiled
 
 # ── MJPEG live-stream state ───────────────────────────────────────────────────
 # The display loop encodes its annotated frame into a JPEG and stores the
 # bytes here; the StreamHandler reads them whenever a browser polls /stream.
 # A lock keeps writer/reader race-free even at 30+ fps.
-_latest_jpeg = None  # bytes — most recently encoded annotated frame
+_latest_jpeg = None  # bytes, the most recently encoded annotated frame
+_latest_captured_at = None  # time.time() of the frame's camera read (X-Captured-At)
 _latest_lock = threading.Lock()
 
 # ── Shared AI/annotation state (display thread ⇄ AI worker thread) ───────────
@@ -107,13 +123,57 @@ def _stream_ticket_valid(path):
     return hmac.compare_digest(expected, sig_values[0])
 
 
+# Set by POST /shutdown (the back end's clean stop): the display loop then
+# ends, releases the camera, and the process exits by itself. A camera
+# program that is killed while it waits for a frame keeps the camera until
+# the driver lets go, and the next reader (an enrolment capture, a new
+# camera program) gets no picture (seen 2026-12-21).
+_shutdown_requested = threading.Event()
+
+
+def build_stream_part(jpeg_bytes, captured_at):
+    """One complete multipart part as a single bytes buffer.
+
+    Pure and module-level so tests can pin the exact wire format. The stream
+    handler writes this with ONE self.wfile.write: several small sends can
+    each wait for the client's delayed ACK, one buffer cannot. The part is
+    the boundary line, Content-Type, X-Captured-At (the frame's camera read
+    time in microseconds, only when known), Content-Length, the JPEG bytes
+    and the closing line.
+    """
+    head = b'--FRAME\r\nContent-Type: image/jpeg\r\n'
+    captured_header = stream_part_header(captured_at)
+    if captured_header:
+        head += (captured_header + '\r\n').encode('ascii')
+    head += f'Content-Length: {len(jpeg_bytes)}\r\n\r\n'.encode()
+    return head + jpeg_bytes + b'\r\n'
+
+
 class StreamHandler(BaseHTTPRequestHandler):
     """Serves multipart/x-mixed-replace MJPEG at /stream.
 
     Browsers render this natively in an <img src="/stream"> tag, no JS needed.
     """
 
+    # TCP_NODELAY: with Nagle on, a small send can wait up to about 200 ms (Windows) for the client's delayed ACK.
+    disable_nagle_algorithm = True
+
     def do_GET(self):
+        # GET /status (standby): the contract's JSON line, behind the same
+        # bridge key check POST /shutdown uses (403 without it).
+        if STANDBY and _standby is not None and urlparse(self.path).path == '/status':
+            key = os.environ.get('AI_BRIDGE_KEY', '')
+            given = self.headers.get('X-PRISM-Key', '')
+            if not key or not hmac.compare_digest(key, given):
+                self.send_error(403)
+                return
+            body = handle_status(_standby)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body.encode('utf-8'))))
+            self.end_headers()
+            self.wfile.write(body.encode('utf-8'))
+            return
         if not _stream_ticket_valid(self.path):
             self.send_error(404 if urlparse(self.path).path != '/stream' else 403)
             return
@@ -125,19 +185,60 @@ class StreamHandler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             while True:
+                if STANDBY and _standby is not None and _standby.state() == "closed":
+                    # Standby with the camera closed: the stream has stopped
+                    # (the contract), so end the connection here instead of
+                    # resending the frozen last frame to a client still
+                    # attached (the page unmounts on its next poll).
+                    return
                 with _latest_lock:
                     frame = _latest_jpeg
+                    captured_at = _latest_captured_at
                 if frame is not None:
-                    self.wfile.write(b'--FRAME\r\n')
-                    self.wfile.write(b'Content-Type: image/jpeg\r\n')
-                    self.wfile.write(f'Content-Length: {len(frame)}\r\n\r\n'.encode())
-                    self.wfile.write(frame)
-                    self.wfile.write(b'\r\n')
+                    # ONE send per picture: one buffer, one write (build_stream_part).
+                    self.wfile.write(build_stream_part(frame, captured_at))
                 time.sleep(0.025)  # ~40 fps cap (Python loop is the real bottleneck)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             # Browser closed the connection (page navigation, reload, retry).
             # Just exit this handler cleanly so the server can accept new connections.
             return
+
+    def do_POST(self):
+        # POST /camera/start and /camera/stop (standby): 202/200/409 per the
+        # contract, behind the same bridge key check /shutdown uses.
+        path = urlparse(self.path).path
+        if STANDBY and _standby is not None and path in ('/camera/start', '/camera/stop'):
+            key = os.environ.get('AI_BRIDGE_KEY', '')
+            given = self.headers.get('X-PRISM-Key', '')
+            if not key or not hmac.compare_digest(key, given):
+                self.send_error(403)
+                return
+            if path == '/camera/start':
+                code = handle_camera_start(_standby)
+            else:
+                # The handler waits (up to 8 s) on the event the standby loop
+                # sets when the camera is really closed again.
+                code = handle_camera_stop(_standby, _standby.closed_event.wait,
+                                          timeout=8)
+            self.send_response(code)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'ok')
+            return
+        # POST /shutdown with the bridge key: the back end's clean stop.
+        if path != '/shutdown':
+            self.send_error(404)
+            return
+        key = os.environ.get('AI_BRIDGE_KEY', '')
+        given = self.headers.get('X-PRISM-Key', '')
+        if not key or not hmac.compare_digest(key, given):
+            self.send_error(403)
+            return
+        _shutdown_requested.set()
+        self.send_response(200)
+        self.send_header('Content-Length', '2')
+        self.end_headers()
+        self.wfile.write(b'ok')
 
     def log_message(self, format, *args):  # noqa: A002 — match base class
         return  # silence access logs
@@ -173,9 +274,15 @@ COLORS = {
     "header_bg": (50, 50, 50),       # Dark grey
 }
 
+# Base font scale for the HUD banner and the per-face name and score lines.
+# Drawing code never uses it directly: draw_hud and draw_face_result pass it
+# to fit_text_scale, which shrinks the scale until the text fits the frame.
+HUD_SCALE = 1.56
+
 # ── Two-thread tuning knobs ───────────────────────────────────────────────────
 DETECT_EVERY_N = 3        # AI worker runs InsightFace every 3rd new frame
 EMOTION_INTERVAL = 2.0    # seconds between emotion-inference passes
+CAMERA_SILENCE_LIMIT = 5.0  # seconds without a camera frame before the program ends by itself
 STREAM_MAX_WIDTH = 1280   # max MJPEG-stream width; wider annotated frames are
                           # shrunk for the stream only, recognition keeps the
                           # full frame
@@ -185,7 +292,7 @@ FACE_CROP_PADDING = 30          # px of context added around each face crop
 
 # Head-turn gate for the emotion model. best_v2 has no "can't tell" class, so
 # a side-on face is forced into one of its 10 emotions — measured 2026-12-03
-# on the UGREEN webcam: 20 of 23 turned frames came out disengaged (18 Sad)
+# on a USB webcam: 20 of 23 turned frames came out disengaged (18 Sad)
 # while the subject held a neutral face. A face whose head-turn ratio (see
 # head_turn_ratio) exceeds this gets NO emotion: gray box, null emotion in the
 # payload, and the server records no engagement sample for it. 0.25 was set
@@ -196,7 +303,7 @@ HEAD_TURN_MAX = 0.25
 # best_v2 always names SOME emotion, even when its top class score is tiny
 # (a 12% "Sad" used to turn the box red). Below EMOTION_MIN_SCORE the reading
 # is "unsure": no label, no engagement sample. Starting value, tuned on the
-# Tapo C260; raw scores are printed in the [AI] log line for that purpose.
+# a network camera; raw scores are printed in the [AI] log line for that purpose.
 EMOTION_MIN_SCORE = 0.30
 # Each tracked face keeps its last EMOTION_HISTORY readings (one per emotion
 # pass) and shows the most common one, so a single bad frame cannot flip a
@@ -743,7 +850,7 @@ def init_face_app(det_size=(320, 320)):
 
 
 # ── Tiled detection (--tiled) ─────────────────────────────────────────────────
-# For the Tapo 4K stream1: frames are first shrunk to at most TILED_MAX_WIDTH
+# For a 4K network camera stream: frames are first shrunk to at most TILED_MAX_WIDTH
 # wide, then detected as overlapping native-resolution 640 tiles plus one
 # full-frame pass (tiled_detect.py), so back-row faces are not lost to the
 # 640 detector input. Without --tiled nothing here runs.
@@ -783,7 +890,18 @@ def detect_faces(app, frame, tiled=False):
 # ── Database ──────────────────────────────────────────────────────────────────
 
 def load_enrolled_students():
-    """Load enrolled student embeddings from local JSON."""
+    """Load enrolled student face prints from local JSON.
+
+    Each student contributes one list entry per print: the averaged
+    embedding always stays the first entry (old behaviour, and the only
+    entry for records without pose prints), and guided enrollments add
+    one entry per stored pose print (student['pose_embeddings'], an
+    object of pose -> 512 floats). The three returned lists stay
+    index-aligned (names, embeddings, uuids) with the student's name and
+    uuid repeated per print, so match_face needs no change: it already
+    takes the best cosine similarity over the whole list, which is what
+    makes a sideways face match the print captured in that pose.
+    """
     if not DB_PATH.exists():
         print(f"[WARN] No enrolled students found at {DB_PATH}")
         print(f"[WARN] Run enroll_student.py first to register students.")
@@ -797,19 +915,33 @@ def load_enrolled_students():
     uuids = []
 
     for student in db.get("students", []):
-        names.append(f"{student['name']} ({student['class']})")
-        # Supabase UUID, may be absent in pre-UUID enrollment records —
+        display_name = f"{student['name']} ({student['class']})"
+        # Supabase UUID, may be absent in pre-UUID enrollment records:
         # stored as None and sent as null (server falls back to name match).
-        uuids.append(student.get("student_uuid"))
-        emb = np.array(student["embedding"], dtype=np.float32)
-        # Ensure normalized
-        norm = np.linalg.norm(emb)
-        if norm > 0:
-            emb = emb / norm
-        embeddings.append(emb)
+        student_uuid = student.get("student_uuid")
+        # (pose_label, raw vector) pairs; the average first, then every
+        # stored pose print in guided capture order. Old records without
+        # pose_embeddings contribute exactly the single average entry.
+        prints = [("avg", student["embedding"])]
+        pose_prints = student.get("pose_embeddings")
+        if isinstance(pose_prints, dict):
+            for pose in POSE_ORDER:
+                emb = pose_prints.get(pose)
+                if isinstance(emb, list):
+                    prints.append((pose, emb))
+        for _pose_label, raw_emb in prints:
+            names.append(display_name)
+            uuids.append(student_uuid)
+            emb = np.array(raw_emb, dtype=np.float32)
+            # Ensure normalized
+            norm = np.linalg.norm(emb)
+            if norm > 0:
+                emb = emb / norm
+            embeddings.append(emb)
 
-    print(f"[INIT] Loaded {len(names)} enrolled student(s)")
-    for i, name in enumerate(names):
+    print(f"[INIT] Loaded {len(db.get('students', []))} enrolled student(s), "
+          f"{len(embeddings)} face print(s)")
+    for i, name in enumerate(dict.fromkeys(names)):
         print(f"  [{i+1}] {name}")
 
     return names, embeddings, uuids
@@ -1259,6 +1391,25 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event,
 
 # ── Visualization ─────────────────────────────────────────────────────────────
 
+def fit_text_scale(text, font, base_scale, thickness, max_width, floor=0.6):
+    """Largest scale at or below base_scale whose text fits max_width.
+
+    Steps down from base_scale in 0.06 units, asking cv2.getTextSize for the
+    rendered width at each step, and returns the first scale that fits.
+    Never returns below floor, so text that cannot fit at any scale still
+    renders (smaller, but legible) instead of disappearing off the frame.
+    Pure measurement over cv2.getTextSize: it does not draw.
+    """
+    scale = base_scale
+    while scale > floor:
+        if cv2.getTextSize(text, font, scale, thickness)[0][0] <= max_width:
+            return scale
+        # round() keeps the float stepping exact (1.56, 1.50, 1.44, ...),
+        # so repeated subtraction never drifts off the 0.06 grid.
+        scale = round(max(floor, scale - 0.06), 2)
+    return floor
+
+
 def draw_face_result(frame, entry):
     """Draw bounding box, name, and scores for one cached recognition result.
 
@@ -1268,6 +1419,7 @@ def draw_face_result(frame, entry):
     """
     bbox = np.asarray(entry["bbox"])
     x1, y1, x2, y2 = bbox.astype(int)
+    h, w = frame.shape[:2]
 
     name = entry["name"]
     score = entry["similarity"]
@@ -1280,13 +1432,17 @@ def draw_face_result(frame, entry):
     # Draw bounding box
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
-    # Draw label background (name above the box, same pattern as before)
+    # Draw label background (name above the box, same pattern as before).
+    # The name may not run past the picture's right edge: its left inset is
+    # x1 + 5, so it has w - (x1 + 5) - 10 of room; shrink from HUD_SCALE.
     label = f"{name}" if name != UNKNOWN_LABEL else "Unknown"
-    label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 1.56, 2)[0]
+    label_scale = fit_text_scale(label, cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, 2,
+                                 w - (x1 + 5) - 10)
+    label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, label_scale, 2)[0]
     cv2.rectangle(frame, (x1, y1 - label_size[1] - 10),
                   (x1 + label_size[0] + 10, y1), color, -1)
     cv2.putText(frame, label, (x1 + 5, y1 - 5),
-                cv2.FONT_HERSHEY_SIMPLEX, 1.56, (0, 0, 0), 2)
+                cv2.FONT_HERSHEY_SIMPLEX, label_scale, (0, 0, 0), 2)
 
     # Similarity score below box, with the emotion label next to it
     below = f"Sim: {score:.2f} | Det: {det_score:.2f}"
@@ -1299,8 +1455,11 @@ def draw_face_result(frame, entry):
         below += " | Head turned"
     elif entry.get("emotion_unsure"):
         below += " | Unsure"
+    # Same right-edge rule for the score line: its left inset is x1.
+    below_scale = fit_text_scale(below, cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, 2,
+                                 w - x1 - 10)
     cv2.putText(frame, below, (x1, y2 + 52),
-                cv2.FONT_HERSHEY_SIMPLEX, 1.56, color, 2)
+                cv2.FONT_HERSHEY_SIMPLEX, below_scale, color, 2)
 
 
 def draw_hud(frame, fps, face_count, recognized_count, engaged_count,
@@ -1319,14 +1478,336 @@ def draw_hud(frame, fps, face_count, recognized_count, engaged_count,
                 f"Faces: {face_count} | "
                 f"Recognized: {recognized_count} | "
                 f"Engaged: {engaged_count}/{engaged_total}")
-    cv2.putText(frame, hud_text, (10, 70),
-                cv2.FONT_HERSHEY_SIMPLEX, 1.56, COLORS["info"], 2)
+    # The banner must stay inside the picture: shrink from HUD_SCALE until it
+    # fits w - 20 (10 px margin at each side of the 10 px left inset).
+    scale = fit_text_scale(hud_text, cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, 2,
+                           w - 20)
+    # 45/100 of the bar height at scale 1.0, so the line stays vertically
+    # centred in the 100 px header bar at every scale (70 px at 1.56).
+    cv2.putText(frame, hud_text, (10, int(45 * scale)),
+                cv2.FONT_HERSHEY_SIMPLEX, scale, COLORS["info"], 2)
     # No key hints here: this frame is JPEG-encoded for the browser stream,
     # where the desktop-only 'q'/'d' keys do nothing. The console banner and
     # the debug window's waitKey loop still document/handle those keys.
 
 
 # ── Display Thread (Thread 1, main) ───────────────────────────────────────────
+
+def run_display_loop(cap, reader, stop_event, camera_source, args, db_holder,
+                     timings=None):
+    """Display thread body: capture, draw cached annotations, JPEG, stream.
+
+    One loop body for both modes: this is today's display loop, factored out
+    unchanged, so the standby flow and the classic flow share it. Returns
+    (reason, camera_silent) when the loop ends:
+
+    - 'shutdown'  : the back end asked POST /shutdown;
+    - 'stop'      : standby stop_requested (POST /camera/stop);
+    - 'silent'    : no new frame for CAMERA_SILENCE_LIMIT seconds;
+    - 'video_end' : a stream address or file whose reads failed;
+    - 'quit'      : the 'q' key.
+
+    camera_silent is True only for the 'silent' reason. A KeyboardInterrupt
+    propagates: the caller prints today's line and runs the same cleanup.
+    """
+    global latest_frame, _frame_seq  # published by this (display) thread
+    show_debug = args.debug
+    frame_count = 0
+    fps = 0.0
+    fps_timer = time.time()
+    last_send_time = time.time()  # Dashboard send timer
+    camera_silent = False
+    reason = None
+    first_picture_done = False
+    last_seq = 0
+    last_new_frame_at = time.monotonic()
+    failure_printed = False
+    feed_metrics = FeedMetrics()
+    while True:
+        if _shutdown_requested.is_set():
+            print("[INFO] Stop asked by the back end: releasing the camera.")
+            reason = 'shutdown'
+            break
+
+        if STANDBY and _standby is not None and _standby.stop_requested.is_set():
+            # Standby stop (POST /camera/stop): the caller closes the camera
+            # and the program goes back to [STANDBY] ready, no exit.
+            reason = 'stop'
+            break
+        frame, read_at, seq = reader.latest()
+        if frame is None or seq == last_seq:
+            # Nothing new since the last pass: wait briefly for the next
+            # frame instead of spinning on reads (the reader thread owns
+            # the camera now). The silence rule keeps its meaning and is
+            # measured from the last new frame.
+            reader.wait_new(seq, 0.5)
+            frame, read_at, seq = reader.latest()
+            if frame is None or seq == last_seq:
+                failed_recently = (
+                    reader.last_read_failed_at is not None
+                    and reader.last_read_failed_at >= last_new_frame_at)
+                if isinstance(camera_source, str):
+                    # A stream address or file whose reads fail has
+                    # ended (or hiccuped): end the program, as before.
+                    if failed_recently:
+                        print("[INFO] Video ended.")
+                        reason = 'video_end'
+                        break
+                    continue
+                if failed_recently and not failure_printed:
+                    print("[ERROR] Failed to read frame")
+                    failure_printed = True
+                # A camera that stops delivering frames (another program
+                # still holds it, a device unplugged) ends the program
+                # cleanly after CAMERA_SILENCE_LIMIT seconds without a
+                # new frame, so the back end reports it and the camera
+                # is released.
+                if time.monotonic() - last_new_frame_at >= CAMERA_SILENCE_LIMIT:
+                    print(f"[ERROR] The camera gave no frame for {CAMERA_SILENCE_LIMIT:.0f} seconds: ending by itself.")
+                    camera_silent = True
+                    reason = 'silent'
+                    break
+                continue
+        last_seq = seq
+        last_new_frame_at = time.monotonic()
+        failure_printed = False
+        if args.tiled:
+            # 4K -> at most 1920 wide, before display and detection, so
+            # boxes and the drawn frame share one coordinate space.
+            frame = resize_for_tiled(frame)
+
+        # Publish the raw frame for the AI worker (reference swap under
+        # the shared lock: no copy, the lock is held for microseconds).
+        with _cache_lock:
+            latest_frame = frame
+            _frame_seq += 1
+
+        # Snapshot the latest recognition results (quick copy under lock;
+        # entries are immutable after publication).
+        with _cache_lock:
+            results = list(annotation_cache)
+
+        # ── Visualization (cached boxes only, never blocks on GPU) ──
+        display = frame.copy()
+        recognized_count = 0
+        for entry in results:
+            if entry["name"] != UNKNOWN_LABEL:
+                recognized_count += 1
+            draw_face_result(display, entry)
+        engaged_count, engaged_total = engagement_counts(results)
+
+        draw_hud(display, fps, len(results), recognized_count,
+                 engaged_count, engaged_total)
+
+        if show_debug:
+            cv2.imshow("PRISM-AI Face Recognition", display)
+
+        # Push the annotated frame to the MJPEG stream. The stream is
+        # capped at STREAM_MAX_WIDTH wide (recognition keeps the full
+        # frame), and JPEG quality 80 keeps the wire size sane. Any
+        # encoder error is swallowed: we never let streaming crash the
+        # display loop.
+        brightness = None
+        try:
+            stream_frame = resize_for_stream(display)
+            brightness = frame_brightness(stream_frame)
+            _, jpeg_buf = cv2.imencode(
+                '.jpg', stream_frame,
+                [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+            )
+            with _latest_lock:
+                globals()['_latest_jpeg'] = jpeg_buf.tobytes()
+                globals()['_latest_captured_at'] = read_at
+            if STANDBY and timings is not None and not first_picture_done:
+                # Standby: one [TIME] line at the first published frame.
+                first_picture_done = True
+                timings.mark('first picture')
+        except Exception:
+            pass
+        # One feed sample per published frame, with the publish time
+        # taken after the JPEG is stored: the [FEED] line's
+        # camera-to-picture delay covers draw, resize, encode, publish.
+        # The best recognized entry of this frame rides along, so the
+        # once-a-second [FEED] line can name the best match.
+        known = [r for r in results if r["name"] != UNKNOWN_LABEL]
+        best_match = None
+        if known:
+            top = max(known, key=lambda r: r["similarity"])
+            best_match = {"name": top["name"], "score": top["similarity"]}
+        feed_metrics.feed(read_at, time.time(), brightness, best=best_match)
+
+        # ── Send to Dashboard (every SEND_INTERVAL seconds) ──
+        if time.time() - last_send_time >= SEND_INTERVAL:
+            recognized_students = [payload_row(r) for r in results
+                                   if r["name"] != UNKNOWN_LABEL]
+
+            # ── 60-second sustained-absence rows (payload-only) ──
+            # Snapshot the last-seen map under its lock (entries copied),
+            # then let the pure builder decide who has been gone for
+            # ABSENCE_SYNTHETIC_THRESHOLD continuous seconds. These rows
+            # never touch annotation_cache, so the display overlay and
+            # the MJPEG stream cannot show absent identities.
+            with _absence_lock:
+                seen_snapshot = {k: dict(v) for k, v in _last_seen_map.items()}
+            absent_rows = build_absent_rows(seen_snapshot, time.monotonic())
+
+            payload_rows = recognized_students + absent_rows
+            if payload_rows:
+                send_to_dashboard(payload_rows)
+            last_send_time = time.time()
+
+        # ── FPS Calculation ──
+        frame_count += 1
+        elapsed = time.time() - fps_timer
+        if elapsed >= 1.0:
+            fps = frame_count / elapsed
+            frame_count = 0
+            fps_timer = time.time()
+
+            # The once-a-second feed line, next to the FPS output: the
+            # camera-to-picture delay, the buffer delay, brightness and
+            # the winning route.
+            feed_line = feed_metrics.line()
+            if feed_line:
+                print(feed_line, flush=True)
+
+            # Console output (periodic)
+            if results:
+                names_found = [r["name"] for r in results]
+                print(f"[{time.strftime('%H:%M:%S')}] "
+                      f"FPS: {fps:.1f} | "
+                      f"Faces: {len(results)} | "
+                      f"Recognized: {recognized_count} | "
+                      f"IDs: {names_found}")
+
+        # ── Key handling ──
+        try:
+            if show_debug:
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('q'):
+                    reason = 'quit'
+                    break
+                elif key == ord('d'):
+                    show_debug = not show_debug
+                elif key == ord('r'):
+                    # Reload enrolled students (hot-reload); the AI worker
+                    # picks the new tuple up on its next cycle.
+                    print("[INFO] Reloading enrolled students...")
+                    db_holder[0] = load_enrolled_students()
+            else:
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    reason = 'quit'
+                    break
+        except Exception:
+            time.sleep(0.001)
+    return reason, camera_silent
+
+
+def run_standby(args, app_holder, emotion_engine, db_holder):
+    """Standby flow (PRISM_STANDBY=1): models loaded once, camera on demand.
+
+    Waits for POST /camera/start, opens the camera and runs the display
+    loop, then closes the camera again and waits: Start AI and Stop AI never
+    reload the models. Only /shutdown, a crash or a hanging release ends the
+    process (the contract). A failed open prints the [CAMERA_ERROR] sentence
+    and goes back to [STANDBY] ready instead of exiting: the back end
+    retries it (twice, 10 s apart, as today).
+    """
+    global _standby
+    camera_source = parse_source(args.camera)
+    timings = Timings()
+    timings.mark('models loaded')
+    _standby = Standby()
+    start_stream_server(port=args.stream_port)
+    print("[STANDBY] ready", flush=True)
+    while True:
+        # Wait for a start or a /shutdown: a poll, so /shutdown can end the
+        # program from standby too (the contract: its exit codes stay as
+        # today). Ctrl+C ends the program the same way it always has.
+        try:
+            while not _shutdown_requested.is_set() and not _standby.start_requested.wait(0.5):
+                pass
+        except KeyboardInterrupt:
+            print("\n[INFO] Interrupted by user.")
+            return
+        if _shutdown_requested.is_set():
+            print("[INFO] Stop asked by the back end: exiting standby.")
+            return
+        _standby.start_requested.clear()
+        # The program lives for hours in standby, so the face prints must not
+        # go stale: reload them at every camera open, exactly the way today's
+        # hot reload does (db_holder[0] = load_enrolled_students(), see the
+        # 'r' key in the display loop). The AI worker picks the new tuple up
+        # on its next cycle; an enrolment made while standby was running is
+        # therefore recognized without ending the program.
+        db_holder[0] = load_enrolled_students()
+        _names, _embeddings, _uuids = db_holder[0]
+        print(f"[STANDBY] faces reloaded: {len(set(_names))} students, "
+              f"{len(_embeddings)} prints", flush=True)
+        try:
+            cap = open_capture(camera_source)
+        except CameraError as e:
+            # Same sentence the classic flow prints; no exit in standby.
+            print(f"[CAMERA_ERROR] {e}", flush=True)
+            print(f"[ERROR] Cannot open camera: {describe_camera(args.camera)}")
+            print(f"[ERROR] {e}")
+            _standby.mark_error(str(e))
+            print("[STANDBY] ready", flush=True)
+            continue
+        if not cap.isOpened():
+            print(f"[ERROR] Cannot open camera: {describe_camera(args.camera)}")
+            _standby.mark_error("the camera opened but reports no picture")
+            print("[STANDBY] ready", flush=True)
+            continue
+        _standby.mark_open(LAST_OPEN_INFO['route'], LAST_OPEN_INFO['fps'])
+        print(f"[STANDBY] camera open {LAST_OPEN_INFO['route']} "
+              f"{LAST_OPEN_INFO['fps']}", flush=True)
+        timings.mark('camera open')
+        set_steady_rate(cap)
+        reader = FrameReader(cap)
+        reader.start()
+        stop_event = threading.Event()
+        ai_thread = threading.Thread(
+            target=ai_worker_loop,
+            args=(app_holder, emotion_engine, db_holder, args.threshold, stop_event),
+            kwargs={"tiled": args.tiled},
+            daemon=True,
+            name="prism-ai-worker",
+        )
+        ai_thread.start()
+        try:
+            reason, camera_silent = run_display_loop(
+                cap, reader, stop_event, camera_source, args, db_holder,
+                timings=timings)
+        except KeyboardInterrupt:
+            print("\n[INFO] Interrupted by user.")
+            reason, camera_silent = 'interrupt', False
+        if reason == 'silent':
+            # The camera stopped delivering frames: say so at once (the
+            # contract), then close and go back to ready below.
+            print("[STANDBY] camera silent", flush=True)
+        # ── Clean close, the same order as the classic flow: AI worker off,
+        # reader off, bounded release. A release that hangs ends the program
+        # (os._exit below) so the system frees the device, as today.
+        _standby.mark_closing()
+        stop_event.set()
+        ai_thread.join(timeout=1.0 if _shutdown_requested.is_set() else 3.0)
+        reader.stop()
+        released = release_capture(cap)
+        if not released:
+            print("[INFO] The camera driver did not answer the release; ending anyway. Goodbye!", flush=True)
+            os._exit(4 if camera_silent else 0)
+        _standby.mark_closed()
+        print("[STANDBY] camera closed", flush=True)
+        if reason == 'shutdown':
+            # The back end ends the program for good: today's exit codes.
+            print("[INFO] Camera released. Goodbye!", flush=True)
+            if camera_silent:
+                sys.exit(4)
+            return
+        # Back to standby: models stay loaded, the camera is closed.
+        print("[STANDBY] ready", flush=True)
+
 
 def run_recognition(args):
     """Display thread: capture → draw cached annotations → JPEG → stream.
@@ -1359,32 +1840,56 @@ def run_recognition(args):
     # have the swap persist for later cycles.
     app_holder = [app]
 
+    # ── Standby mode (PRISM_STANDBY=1) ────────────────────────────────────────
+    # The models are loaded above: that is the point of standby. run_standby
+    # opens and closes the camera on demand and returns only when /shutdown
+    # ends the program (exit codes as in the classic flow below).
+    if STANDBY:
+        run_standby(args, app_holder, emotion_engine, db_holder)
+        return
+
     # Open camera
-    # Index: DirectShow first, then the default backend (MSMF) for the same
-    # device. URL: TCP with open/read timeouts, so a dropped camera fails
-    # instead of hanging. See camera_source.py.
+    # open_capture measures every camera route and keeps the fastest one
+    # that really delivers pictures (camera_feed.choose_capture, see
+    # camera_source.py and camera_feed.py).
     camera_source = parse_source(args.camera)
-    cap = open_capture(camera_source)
+    try:
+        cap = open_capture(camera_source)
+    except CameraError as e:
+        # One machine-readable line first, so the back end can show the true
+        # cause. Exit 5: the camera gives no picture or cannot be opened; do
+        # not restart by itself.
+        print(f"[CAMERA_ERROR] {e}", flush=True)
+        print(f"[ERROR] Cannot open camera: {describe_camera(args.camera)}")
+        print(f"[ERROR] {e}")
+        sys.exit(5)
     if not cap.isOpened():
         print(f"[ERROR] Cannot open camera: {describe_camera(args.camera)}")
         sys.exit(1)
+    print(f"[INFO] camera route: {LAST_OPEN_INFO['route']}, "
+          f"{LAST_OPEN_INFO['fps']} pictures a second")
 
     actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     print(f"[INIT] Camera opened: {actual_w}x{actual_h}")
 
+    # Ask the driver for a steady 30 pictures a second (best effort; the
+    # resolution is never forced, by the project's rule). Then hand the
+    # capture to one reader thread: it reads as fast as the camera delivers
+    # and keeps only the newest frame, so no frame can wait in a queue and
+    # the picture cannot fall behind the camera (the stream delay stays
+    # under one second).
+    set_steady_rate(cap)
+    reader = FrameReader(cap)
+    reader.start()
+
     show_debug = args.debug
-    frame_count = 0
-    fps = 0.0
-    fps_timer = time.time()
-    last_send_time = time.time()  # Dashboard send timer
     stop_event = threading.Event()
-    global latest_frame, _frame_seq  # published by this (display) thread
 
     print(f"\n{'='*60}")
     print(f"  PRISM-AI — Real-Time Face Recognition + Emotion")
     print(f"  Threshold: {args.threshold} | Camera: {describe_camera(args.camera)}")
-    print(f"  Enrolled students: {len(enrolled_names)}")
+    print(f"  Enrolled students: {len(set(enrolled_names))}, face prints: {len(enrolled_names)}")
     print(f"  Detection every {DETECT_EVERY_N} frames | Emotion every "
           f"{EMOTION_INTERVAL:.0f}s")
     if args.tiled:
@@ -1407,129 +1912,41 @@ def run_recognition(args):
     )
     ai_thread.start()
 
+    camera_silent = False
     try:
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                if isinstance(camera_source, str):
-                    print("[INFO] Video ended.")
-                    break
-                print("[ERROR] Failed to read frame")
-                continue
-            if args.tiled:
-                # 4K -> at most 1920 wide, before display and detection, so
-                # boxes and the drawn frame share one coordinate space.
-                frame = resize_for_tiled(frame)
-
-            # Publish the raw frame for the AI worker (reference swap under
-            # the shared lock — no copy, the lock is held for microseconds).
-            with _cache_lock:
-                latest_frame = frame
-                _frame_seq += 1
-
-            # Snapshot the latest recognition results (quick copy under lock;
-            # entries are immutable after publication).
-            with _cache_lock:
-                results = list(annotation_cache)
-
-            # ── Visualization (cached boxes only — never blocks on GPU) ──
-            display = frame.copy()
-            recognized_count = 0
-            for entry in results:
-                if entry["name"] != UNKNOWN_LABEL:
-                    recognized_count += 1
-                draw_face_result(display, entry)
-            engaged_count, engaged_total = engagement_counts(results)
-
-            draw_hud(display, fps, len(results), recognized_count,
-                     engaged_count, engaged_total)
-
-            if show_debug:
-                cv2.imshow("PRISM-AI Face Recognition", display)
-
-            # Push the annotated frame to the MJPEG stream. The stream is
-            # capped at STREAM_MAX_WIDTH wide (recognition keeps the full
-            # frame), and JPEG quality 80 keeps the wire size sane. Any
-            # encoder error is swallowed — we never let streaming crash the
-            # display loop.
-            try:
-                _, jpeg_buf = cv2.imencode(
-                    '.jpg', resize_for_stream(display),
-                    [int(cv2.IMWRITE_JPEG_QUALITY), 80]
-                )
-                with _latest_lock:
-                    globals()['_latest_jpeg'] = jpeg_buf.tobytes()
-            except Exception:
-                pass
-
-            # ── Send to Dashboard (every SEND_INTERVAL seconds) ──
-            if time.time() - last_send_time >= SEND_INTERVAL:
-                recognized_students = [payload_row(r) for r in results
-                                       if r["name"] != UNKNOWN_LABEL]
-
-                # ── 60-second sustained-absence rows (payload-only) ──
-                # Snapshot the last-seen map under its lock (entries copied),
-                # then let the pure builder decide who has been gone for
-                # ABSENCE_SYNTHETIC_THRESHOLD continuous seconds. These rows
-                # never touch annotation_cache, so the display overlay and
-                # the MJPEG stream cannot show absent identities.
-                with _absence_lock:
-                    seen_snapshot = {k: dict(v) for k, v in _last_seen_map.items()}
-                absent_rows = build_absent_rows(seen_snapshot, time.monotonic())
-
-                payload_rows = recognized_students + absent_rows
-                if payload_rows:
-                    send_to_dashboard(payload_rows)
-                last_send_time = time.time()
-
-            # ── FPS Calculation ──
-            frame_count += 1
-            elapsed = time.time() - fps_timer
-            if elapsed >= 1.0:
-                fps = frame_count / elapsed
-                frame_count = 0
-                fps_timer = time.time()
-
-                # Console output (periodic)
-                if results:
-                    names_found = [r["name"] for r in results]
-                    print(f"[{time.strftime('%H:%M:%S')}] "
-                          f"FPS: {fps:.1f} | "
-                          f"Faces: {len(results)} | "
-                          f"Recognized: {recognized_count} | "
-                          f"IDs: {names_found}")
-
-            # ── Key handling ──
-            try:
-                if show_debug:
-                    key = cv2.waitKey(1) & 0xFF
-                    if key == ord('q'):
-                        break
-                    elif key == ord('d'):
-                        show_debug = not show_debug
-                    elif key == ord('r'):
-                        # Reload enrolled students (hot-reload); the AI worker
-                        # picks the new tuple up on its next cycle.
-                        print("[INFO] Reloading enrolled students...")
-                        db_holder[0] = load_enrolled_students()
-                else:
-                    if cv2.waitKey(1) & 0xFF == ord('q'):
-                        break
-            except Exception:
-                time.sleep(0.001)
-
+        reason, camera_silent = run_display_loop(
+            cap, reader, stop_event, camera_source, args, db_holder)
     except KeyboardInterrupt:
         print("\n[INFO] Interrupted by user.")
 
     finally:
         stop_event.set()
-        ai_thread.join(timeout=3.0)
-        cap.release()
-        try:
-            cv2.destroyAllWindows()
-        except Exception:
-            pass
-        print("[INFO] Camera released. Goodbye!")
+        # A stop asked by the back end must end the program at once: the back
+        # end gives it a few seconds, then ends its whole tree by force.
+        ai_thread.join(timeout=1.0 if _shutdown_requested.is_set() else 3.0)
+        # The reader must stop before the release: releasing under a read in
+        # flight can crash the interpreter. The reader's stop is bounded, so
+        # this never waits on a hung driver.
+        reader.stop()
+        released = release_capture(cap)
+        if show_debug:
+            try:
+                cv2.destroyAllWindows()
+            except Exception:
+                pass
+        if released:
+            print("[INFO] Camera released. Goodbye!", flush=True)
+        else:
+            # The driver did not answer the release: end here. The operating
+            # system closes the device; a program waiting in the release
+            # would hold the camera for minutes.
+            print("[INFO] The camera driver did not answer the release; ending anyway. Goodbye!", flush=True)
+            os._exit(4 if camera_silent else 0)
+
+    if camera_silent:
+        # A distinct exit code, so the back end's log tells a dead camera
+        # apart from a stop that was asked for.
+        sys.exit(4)
 
     # ── PRIVACY GUARANTEE ──
     # No frames, images, or face crops were saved to disk.
@@ -1559,7 +1976,7 @@ def build_arg_parser():
                         help="label stamped on outgoing detections; matches app_settings.classroom_label")
     parser.add_argument("--tiled", action="store_true",
                         help="Tiled face detection for far faces (resizes frames "
-                             f"to <= {TILED_MAX_WIDTH} wide; meant for the Tapo 4K stream1)")
+                             f"to <= {TILED_MAX_WIDTH} wide; meant for a 4K network camera stream)")
     return parser
 
 
