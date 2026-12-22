@@ -48,10 +48,11 @@ Server listens on `http://localhost:3001`.
 | ------ | -------------------------- | -------------------------------------------------- |
 | GET    | `/api/health`              | Health probe (also reports `supabaseEnabled`).     |
 | GET    | `/api/attendance`          | Dashboard polls this for live data.                |
-| GET    | `/api/attendance/summary`  | Dashboard count cards.                             |
 | POST   | `/api/attendance`          | Python `face_recognition.py` posts detections.     |
-| POST   | `/api/attendance/reset`    | Clears today's in-memory attendance for a new day. |
-| POST   | `/api/students`            | Optional: enrollment script registers a student.   |
+| GET    | `/api/camera`              | Camera page: the camera in use (password hidden), the connected camera list, and whether the signed-in user may edit. |
+| PUT    | `/api/camera`              | Camera page: an administrator saves the camera choice (a webcam number or an rtsp, rtsps, http or https address; refused while a camera really runs, and a ready program is ended after the save). |
+| GET    | `/api/ai/enroll/ticket`    | Enrolment card: short-lived pass-key for the live classroom-capture picture (staff). |
+| GET    | `/api/ai/enroll/stream`    | Enrolment card: the live classroom-capture picture, relayed from the helper program (pass-key checked). |
 
 ## How persistence works
 

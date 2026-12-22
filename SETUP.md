@@ -17,12 +17,13 @@ Browser ── React + Vite dev server (:5173)
               │                              │                       (PostgreSQL + Auth + RLS)
               │  /stream proxied ─────────► Python edge AI (127.0.0.1:5174)
               │                              (InsightFace SCRFD + ArcFace, GPU)
-              └── Camera page Start/Stop ──► bridge spawns/kills the Python process
+              └── Camera page Start/Stop ──► bridge opens/closes the camera in a ready Python process
 ```
 
-- The **Python edge AI** owns the webcam exclusively, serves an annotated
-  MJPEG stream on `127.0.0.1:5174/stream`, and POSTs recognized students to
-  the bridge (`/api/attendance`) every 10 seconds.
+- The **Python edge AI** owns the chosen camera exclusively (a webcam
+  number or a stream address, chosen on the Camera page), serves an
+  annotated MJPEG stream on `127.0.0.1:5174/stream`, and POSTs recognized
+  students to the bridge (`/api/attendance`) every 10 seconds.
 - The **Express bridge** (`server/server.js`, port 3001) receives detections,
   persists them to Supabase, and is the only place the Supabase **secret**
   key lives.
@@ -40,7 +41,7 @@ Browser ── React + Vite dev server (:5173)
 | Node.js + npm | **20 LTS or newer** | Vite 8 requires a recent Node (no `engines` field is declared, but older Node will fail). Also runs the bridge and the seeder. |
 | Python | **3.11** (project venv was built with 3.11.9) | InsightFace + OpenCV edge service. |
 | Git | any recent | clone the repo. |
-| A webcam | any | only needed for the AI/camera features. |
+| A webcam, or a camera stream address | any | only needed for the AI/camera features. |
 | A GPU | DirectX 12-capable (Windows: NVIDIA/AMD/Intel, incl. integrated) or NVIDIA CUDA (Linux) | **required for the AI camera service only** — it refuses to start without one ("Incompatible hardware — GPU required"; no CPU fallback). The web app itself runs on anything. |
 | A Supabase account | free tier is fine | hosted PostgreSQL + Auth. Create a new project at <https://supabase.com> before step 5. |
 | Internet | once, at first AI start | auto-downloads the InsightFace `buffalo_l` model pack (~280 MB). |
@@ -110,9 +111,13 @@ cd ..
 
 ## 4) Python venv + requirements
 
-The bridge expects the venv at exactly `ai-service/edge/venv` — it launches
-`venv\Scripts\python.exe` (Windows) or `venv/bin/python` (macOS/Linux)
-itself, so do not rename or relocate it.
+The bridge expects the venv at exactly `ai-service/edge/venv`, so do not
+rename or relocate it. It starts the interpreter itself: on Windows it reads
+the real interpreter from `venv/pyvenv.cfg` and starts it directly with a
+small bootstrap that adds the venv's packages, so every camera program is
+ONE process (without a readable `pyvenv.cfg` it falls back to
+`venv\Scripts\python.exe`, which runs two processes); on macOS/Linux it
+starts `venv/bin/python`.
 
 **Windows (PowerShell):**
 
@@ -285,18 +290,116 @@ for you — it is not a third terminal):
 
 Stop the AI with the **Stop AI** button on the same page.
 
+### The ready camera program
+
+The recognition program loads its face models once and then stays ready with
+its camera closed; the back end starts it with `PRISM_STANDBY=1` (see the
+Camera program contract at the end). **Start AI** opens only the camera and
+**Stop AI** closes only the camera: the program stays in memory (about
+1 GB), so a Start shows a picture in a few seconds. The first Start after
+the back end itself starts still loads the models (about 20 s), and
+**Restart AI** ends the program and reloads everything. A crash brings the
+program back ready with the camera closed, so one Start is needed after a
+crash. The face prints are reloaded at every camera open, so a face enrolled
+while the program waits ready needs no restart.
+
+### Choosing the camera
+
+The camera the service uses is chosen on the Camera page, not in a file. The
+**Camera** card shows the camera in use. An administrator picks a connected
+camera from the list, or chooses **Another camera (stream address)** and
+types the address, then presses **Save camera**. The list is read from the
+connected camera devices of the computer without opening any camera; its
+numbers follow the order the computer lists them, and a stream address can
+always be typed instead. Teachers see the camera in use only.
+
+The same choice is still read from the line `CAMERA_INDEX` in `server/.env`,
+which the page rewrites; the line holds a webcam number or any stream
+address, written without quotes. A camera that is really running (or an open
+classroom capture) still blocks the change with the advice to stop it first;
+a ready program waiting with its camera closed does not block it, and the
+back end ends that ready program after the save, so the next Start uses the
+new camera.
+
+### When the camera gives no picture
+
+The camera program walks the camera routes the computer offers for the
+chosen camera, about one second each: the first route that reaches 25
+pictures a second is kept at once, slower passing routes are remembered
+(from 5 pictures a second for a webcam number, 1 for a stream address), and
+the best of them is reopened when no route reaches 25, so a Start takes a
+few seconds longer. A camera that just woke can open with a black picture:
+the walk is tried again after 2 s, up to three rounds, inside the same
+Start. When no route delivers, the program ends with one plain sentence
+that the Camera page shows (for example: camera 0 is connected but gives no
+picture; check the lens cap, the light and the cable, then unplug it and
+plug it in again).
+The back end then tries again by itself twice, ten seconds apart, and after
+that it shows the sentence and waits for the user.
+
+### The live picture
+
+The camera is read on its own thread that keeps only the newest picture, so
+no picture waits in a queue. The program asks the camera for 30 pictures a
+second where the camera allows it and never forces the resolution. Once a
+second it writes a line starting with `[FEED]` into the back end log with
+the rate, the delay from the camera read to the published picture and the
+brightness of the picture. Each picture of the live stream carries the
+moment it was read in a header `X-Captured-At`, which is how the delay is
+measured from the browser (arrival time minus that value; the target is
+under one second). Each picture is sent as one piece with Nagle's algorithm
+off, so a picture never waits for the network to bundle it with the next
+one. The script `measure-stream-delay.cjs` measures the delay two ways,
+directly from the camera program's own port and through the website's
+proxy: it signs in, reads ten stream parts on each way and prints the
+average, shortest and longest delay and the picture sizes; it never starts
+or stops anything and never opens a camera.
+
+### Starting again after a stop
+
+Windows can keep a stopped camera program on its list for minutes while it
+still holds the camera. A Start pressed during that time is refused with a
+sentence, and the camera program starts by itself the moment the camera is
+free; nobody ends a process or restarts the back end by hand.
+
+### Enrolment from the classroom camera
+
+While a face enrolment from the classroom camera is open, the recognition
+camera program stays off, Start AI is refused with a sentence that names the
+enrolment, and the camera program comes back by itself when the enrolment
+ends.
+
+The enrolment card shows the live classroom camera in the card itself: a
+live stream with the wanted pose, the arrow and the capture counter drawn on
+the picture, so the person in front of the camera and the administrator read
+the same words from the same page. A helper program keeps only the newest
+picture in memory and serves it; nothing is written to disk and no window
+opens.
+
+### Security software
+
+A security product that guards the webcam must allow the program file that
+runs the camera program once; on Windows that file is the Python interpreter
+named in `ai-service/edge/venv/pyvenv.cfg` (the Python installed on the
+computer), which the back end starts directly so the camera program is one
+process. Without a readable `pyvenv.cfg` the venv's own launcher starts
+instead.
+
 ### Enrolling faces (needed before anyone can be recognized)
 
 A fresh clone recognizes nobody — `enrolled_students.json` is gitignored.
 To enroll:
 
-1. **Stop the AI first** if it is running (both processes grab the same
-   webcam; the bridge refuses enrollment with
-   `Stop the AI service first before enrolling` while the AI runs).
+1. **Stop the AI first** if its camera is running (both grab the same
+   camera; the bridge refuses enrollment with
+   `Stop the AI service first before enrolling` while the camera is open).
+   A ready program that only waits with its camera closed does not block
+   enrollment.
 2. Sign in as an **admin** (enrollment is admin-only, unlike Start/Stop).
 3. **Dashboard → Admin Panel → Face Registration**, pick the student, and
    follow the capture window (press `c` to capture).
-4. Start the AI again.
+4. Start the AI again (a program waiting ready with its camera closed needs
+   no restart: it reloads the face prints at the next camera open).
 
 ## 8) Smoke test checklist
 
@@ -315,7 +418,9 @@ Run through these in order; each proves one layer works.
   <http://localhost:5173/api/health>.)
 - [ ] You can sign in and reach `/dashboard/camera`.
 - [ ] Clicking **Start AI** brings up the annotated camera stream (an FPS/
-      faces HUD is drawn on the frames).
+      faces HUD is drawn on the frames; the first Start after a back end
+      start loads the models, about 20 s, every later one only opens the
+      camera).
 - [ ] With at least one face enrolled, stand in front of the camera: within
       ~10 seconds (the Python service POSTs on a 10 s interval) the student
       lands in the **Detected Students** list on the Camera page.
@@ -325,15 +430,13 @@ Run through these in order; each proves one layer works.
 ## Troubleshooting
 
 **Zombie `python.exe` holds the camera / port 5174.** If the AI was killed
-uncleanly (server crash, closed terminal), a leftover Python process keeps
-the webcam and the stream port, so the next Start AI fails or shows a black
-feed. Kill it:
-
-```powershell
-Get-Process python | Stop-Process -Force
-```
-
-(macOS/Linux: `pkill -f face_recognition.py`.)
+uncleanly (server crash, closed terminal), a leftover Python process can keep
+the webcam and the stream port for a few minutes. You do not kill it by hand:
+the bridge watches the real process list, the Camera page says the camera is
+still releasing, and the camera program starts by itself the moment the old
+one is gone. If the wait stretches into many minutes, unplug the camera and
+plug it in again. (macOS/Linux, where this watch does not run:
+`pkill -f face_recognition.py`.)
 
 **Port already in use (3001 / 5173 / 5174).** Find the owner and kill it:
 
@@ -367,18 +470,22 @@ Retry on an open network. If a partial download got corrupted, delete
 find `ai-service/edge/venv`. Redo step 4 (the venv must be named `venv` and
 live inside `ai-service/edge`).
 
-**Camera won't open, or UGREEN / low-resolution webcams.** On Windows the
-code deliberately opens the camera with OpenCV's **DirectShow (`CAP_DSHOW`)
-backend and does not force a resolution** — it uses the camera's native one,
-because forcing 1280x720 breaks low-res cameras such as UGREEN's default
-640x480. If the camera still won't open: close every other app using it
-(including a leftover enrollment window), check Windows Settings → Privacy →
-Camera allows desktop apps, and make sure no zombie `python.exe` is holding
-it (see above).
+**Camera won't open, or low-resolution webcams.** The code walks every
+camera route the computer offers (DirectShow, MSMF and the default backend),
+about one second each, and keeps the first that reaches 25 pictures a
+second (the best slower one is reopened when none is that fast); it does not
+force a resolution, so low-resolution webcams
+keep their native one (forcing 1280x720 breaks low-res cameras such as a
+640x480 webcam's default 640x480). If no route delivers: close every other
+app using the camera (including a leftover enrollment window), check Windows
+Settings → Privacy → Camera allows desktop apps, and make sure no zombie
+`python.exe` is holding it (see above). What the page shows in that case is
+described under "When the camera gives no picture" above.
 
-**Enrollment returns "Stop the AI service first before enrolling".** By
-design — recognition and enrollment cannot share the webcam. Stop the AI,
-enroll, start it again.
+**Enrollment returns "Stop the AI service first before enrolling".** The
+recognition camera is open, and enrollment cannot share it. Stop the AI (in
+standby that closes only the camera), enroll, then start it again; a program
+waiting ready with its camera closed does not refuse.
 
 **`pip install` fails with `SSL: CERTIFICATE_VERIFY_FAILED` (self-signed
 certificate in certificate chain).** Antivirus/web filters that intercept
@@ -392,3 +499,86 @@ pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org -r req
 **Seeder fails with `cannot read public.years` / missing class_sections.**
 The migrations or `seed.sql` were not applied (step 6). Apply them and
 re-run; the seeder is idempotent. More cases in `scripts/README.md`.
+
+## Camera program contract (developer notes)
+
+The camera program is the Python process the bridge starts and keeps for the
+Camera page. The back end starts it with `PRISM_STANDBY=1`: the program
+loads its face models once and then waits ready with its camera closed, so
+Start AI and Stop AI only open and close the camera. The program reports
+itself with machine lines:
+
+- `[STANDBY] ready`: models loaded, camera closed, waiting for a start.
+- `[STANDBY] camera open <route> <fps>` right after a successful open.
+- `[STANDBY] camera closed` after a clean close.
+- `[STANDBY] camera silent` when the camera stops delivering frames: the
+  camera is closed and the program waits ready again.
+- `[STANDBY] faces reloaded` at every camera open: the face prints are read
+  again, so an enrolment made while the program waits ready needs no
+  restart.
+- `[CAMERA_ERROR] <sentence>` when an open fails; the sentence after the tag
+  is what the Camera page shows. In standby the program does not end: it
+  waits ready again and the back end retries it (twice, ten seconds apart).
+- `[TIME] <label> <seconds>`: the program's own timings (models loaded,
+  camera open, first picture).
+
+While the camera is closed the program still serves its own stream port,
+behind the `X-PRISM-Key` header (the same bridge key the back end uses):
+
+- `POST /camera/start`: 202 at once; the camera opens inside the program.
+  409 when the camera is already open or opening.
+- `POST /camera/stop`: 200 after the camera is really closed (at most 8 s);
+  409 when it is already closed. A release that hangs ends the program.
+- `GET /status`: `{"standby": true, "camera": "closed" | "opening" |
+  "open" | "closing"}`.
+- `POST /shutdown`: ends the whole program; used by Restart AI and when the
+  back end itself ends.
+
+A real exit keeps the old codes: exit 5 after a `[CAMERA_ERROR] ` line when
+a program without standby cannot open the camera or gets no picture, exit 4
+when the camera goes silent. The back end never auto-restarts a camera-error
+end the way it restarts a crash: it retries the same camera by itself twice,
+ten seconds apart, and after that it shows the program's sentence and waits
+for the user. The retries never count against the crash auto-restart circuit
+breaker. A Stop is never undone by a self-retry: retries only follow a
+camera error. A Start asked while the camera is still releasing is honoured
+by itself when the camera frees, after a stop, after an enrolment and after
+a camera error. And a Start owed to a starting program is honoured by
+itself: a fresh standby program cannot be asked to open its camera while it
+is still loading its models, so when the spawn came from a user Start or
+Restart, the enrolment come-back or a camera retry, the back end asks the
+moment the program reports ready; nobody presses Start twice (a crash
+auto-restart owes nothing, since nobody asked for a running camera).
+
+On Windows the back end starts the real interpreter, read from
+`ai-service/edge/venv/pyvenv.cfg`, directly: `-S -u` and a four-line
+bootstrap that adds the venv's packages, so every camera program is ONE
+process; without a readable `pyvenv.cfg` it falls back to the venv's
+launcher (two processes). On macOS/Linux the venv's interpreter is started
+directly as before.
+
+The camera is whatever `CAMERA_INDEX` holds. The back end reads the last
+`CAMERA_INDEX=` line in `server/.env`; without that line it uses the
+environment variable of the same name; without that, camera 0. The value is
+a webcam number or a stream address, written without quotes.
+
+Two routes serve the Camera page:
+
+- `GET /api/camera` (any signed-in staff member): returns the camera in use
+  with its password hidden, the list of connected cameras, and whether the
+  signed-in user may edit (administrators only).
+- `PUT /api/camera` (administrator only, body `{ value }`): the value is a
+  webcam number or an rtsp, rtsps, http or https address. It answers 400
+  when the value is invalid and 409 while a camera is really running (open
+  or opening) or a classroom capture is active; after a save it ends a ready
+  program so the next Start uses the new camera.
+
+Two routes serve the enrolment card's live classroom picture (the classroom
+capture program draws the overlay and a helper program serves it from
+memory):
+
+- `GET /api/ai/enroll/ticket` (any signed-in staff member): a short-lived
+  pass-key for the enrolment stream, because an image tag cannot send a
+  sign-in header.
+- `GET /api/ai/enroll/stream`: the live classroom-capture picture, relayed
+  from the helper program; the pass-key is checked first.
