@@ -17,14 +17,17 @@ const ROLE_HOME = { parent: '/parent', admin: '/dashboard', teacher: '/dashboard
 // Honour a saved destination (set by ProtectedRoute when a signed-in user
 // was bounced off a route) only when the signed-in role is allowed to view
 // it — otherwise fall back to the role home. Teachers share every /dashboard
-// page except the admin panel.
+// page except the admin panel; admins share every /dashboard page except the
+// teacher-only camera page, so a bounced admin lands on their dashboard.
 function destinationForRole(pathname, role) {
   const home = ROLE_HOME[role];
   if (!pathname || !pathname.startsWith('/')) return home;
   if (role === 'parent' && (pathname === '/parent' || pathname.startsWith('/parent/'))) {
     return pathname;
   }
-  if (role === 'admin' && pathname.startsWith('/dashboard')) return pathname;
+  if (role === 'admin' && pathname.startsWith('/dashboard') && !pathname.startsWith('/dashboard/camera')) {
+    return pathname;
+  }
   if (
     role === 'teacher' &&
     pathname.startsWith('/dashboard') &&

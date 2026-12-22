@@ -495,11 +495,8 @@
   text-align: center;
   color: var(--ink-soft);
   margin-bottom: 18px;
-  cursor: pointer;
-  transition: background 0.2s;
   clip-path: var(--cut-2);
 }
-.face-upload:hover { background: var(--paper-deep); }
 .face-upload p {
   font-family: var(--accent);
   font-weight: 700;
@@ -507,12 +504,54 @@
   color: var(--ink);
   margin: 8px 0 4px;
 }
+/* Plain hint text (E4): the box is informational, not a control. */
+.face-upload-photo-hint {
+  font-family: var(--accent);
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--ink-soft);
+  margin: 10px 0 0;
+}
 .face-upload small {
   font-family: var(--mono);
   font-size: 10px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--red);
+}
+
+/* Real photo upload (E4): the file input sits behind the "Choose photo"
+   button, the preview is a round avatar using the page's avatar classes. */
+.student-photo-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.student-photo-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.student-photo-preview {
+  width: 64px;
+  height: 64px;
+  clip-path: none;
+  border-radius: 50%;
+  object-fit: cover;
+  transform: none;
+}
+.table-student-name .student-photo-avatar {
+  clip-path: none;
+  border-radius: 50%;
+  object-fit: cover;
+  transform: none;
 }
 
 .form-row-3 {

@@ -106,7 +106,19 @@ export default function Dashboard() {
   // Year context (safe fallback if context not yet available). The hook call
   // is unconditional: outside the layout provider useYear() returns undefined
   // (createContext default), never throws, so the fallback is a value check.
-  const { selectedYear } = useYear() || { selectedYear: null };
+  // setSelectedYear is the same setter the top bar's Year dropdown uses, so
+  // the attendance card's own Year select (see handleCardYearChange) and the
+  // top bar stay in step both ways.
+  // yearChoices, allYearsLabel and yearChoicesShown are the top bar's own
+  // Year choices, shared by the layout: the attendance card's Year select
+  // offers exactly those (for a teacher: only the years the teacher teaches).
+  const {
+    selectedYear = null,
+    setSelectedYear,
+    yearChoices = [],
+    allYearsLabel = 'All Years',
+    yearChoicesShown = true,
+  } = useYear() || {};
 
   // Today and the 7-day window ending today (anchored to local-time date math).
   const today = useMemo(() => isoDate(new Date()), []);
@@ -119,8 +131,12 @@ export default function Dashboard() {
   // AI status polling — Hazwan's Express bridge tells us if the
   // face_recognition.py edge service is online and pushing detections.
   // This is independent of the Supabase data layer below; it only powers
-  // the "AI Online / AI Offline" badge on the Live Camera Feed card.
+  // the AI status badges on the dashboard cards.
   const [aiStatus, setAiStatus] = useState('offline');
+  // The standby truth from /api/health: true only while the back end really
+  // has a ready standby camera program (standbyState.standby). The badge may
+  // say "AI Standby" only when this is true, never on a default value.
+  const [aiStandby, setAiStandby] = useState(false);
   const [liveAiCount, setLiveAiCount] = useState(0);
   const [serverOnline, setServerOnline] = useState(null);
   const fetchAiStatus = useCallback(async () => {
@@ -130,15 +146,18 @@ export default function Dashboard() {
         const data = await res.json();
         setServerOnline(true);
         setAiStatus(data.aiStatus || 'offline');
+        setAiStandby(data.aiStandby === true);
         setLiveAiCount(data.studentsTracked || 0);
       } else {
         setServerOnline(false);
         setAiStatus('offline');
+        setAiStandby(false);
       }
     } catch {
       // Express bridge not running — AI is offline as far as the UI is concerned.
       setServerOnline(false);
       setAiStatus('offline');
+      setAiStandby(false);
     }
   }, []);
   useEffect(() => {
@@ -522,6 +541,9 @@ export default function Dashboard() {
     name: r.student?.full_name || '',
     class: r.student?.class_section?.name || classByStudentId.get(r.student_id) || classSectionNameById[r.student?.class_section_id] || '',
     year: r.student?.year_num,
+    // Section id for the class filter: the filter value is the id because
+    // class names repeat in every year, so matching must go by id.
+    sectionId: r.student?.class_section_id || null,
     status: r.status,
     // HH:MM (24h) everywhere — Postgres returns time columns as HH:MM:SS.
     timeIn: (r.arrival_time || '').slice(0, 5),
@@ -558,22 +580,29 @@ export default function Dashboard() {
   };
 
   // Class filter options come from the real class_sections table (P7),
-  // narrowed to the current view scope (see scopedSections) and deduped by
-  // name — the same names the table's class chips and classColors use.
-  const classFilterOptions = useMemo(() => {
-    const seen = new Set();
-    const names = [];
-    for (const s of scopedSections) {
-      if (!s.name || seen.has(s.name)) continue;
-      seen.add(s.name);
-      names.push(s.name);
-    }
-    return names;
-  }, [scopedSections]);
+  // narrowed to the current view scope (see scopedSections). The filter value
+  // is the class SECTION id, not the name: every year repeats the same five
+  // names, so under All Years a name would stand for six classes at once.
+  // With a year selected only that year's sections are offered (and the
+  // sections hook fetches year-scoped); with All Years the full list is
+  // grouped by year in the select (see DashboardAttendance). Search by name
+  // is independent of this and keeps working.
+  const classFilterSections = useMemo(() => (
+    selectedYear
+      ? scopedSections.filter(s => s.year_num === selectedYear)
+      : scopedSections
+  ), [scopedSections, selectedYear]);
+
+  // The active class-filter id resolved back to its section, for labels that
+  // need the human-readable class (Mark All Present confirm text).
+  const filterClassSection = useMemo(
+    () => classFilterSections.find(s => s.id === filterClass) || null,
+    [classFilterSections, filterClass]
+  );
 
   const filtered = todayRows.filter(a => {
     const matchSearch = a.name.toLowerCase().includes(search.toLowerCase());
-    const matchClass = filterClass === 'all' || a.class === filterClass;
+    const matchClass = filterClass === 'all' || a.sectionId === filterClass;
     return matchSearch && matchClass;
   }).sort((a, b) => {
     if (!sortCol) return 0;
@@ -591,14 +620,15 @@ export default function Dashboard() {
     setPage(1);
   }, [search, filterClass]);
 
-  // If the active class filter falls outside the visible options (scope
-  // switched to "mine" and the class isn't one of the teacher's homerooms),
-  // fall back to All Classes so the select never holds a phantom value.
+  // If the active class filter (a section id) falls outside the visible
+  // options (the year changed, or scope switched to "mine" and the class
+  // isn't one of the teacher's homerooms), fall back to All Classes so the
+  // select never holds a phantom value.
   useEffect(() => {
-    if (filterClass !== 'all' && !classFilterOptions.includes(filterClass)) {
+    if (filterClass !== 'all' && !classFilterSections.some(s => s.id === filterClass)) {
       setFilterClass('all');
     }
-  }, [classFilterOptions, filterClass]);
+  }, [classFilterSections, filterClass]);
 
   const handleSort = (col) => {
     if (sortCol === col) {
@@ -631,7 +661,12 @@ export default function Dashboard() {
       value: totalStudents,
       icon: Users,
       tone: 's-blue',
-      change: `${classSections.length} classes · ${selectedYear ? `Year ${selectedYear}` : 'all years'}`,
+      // E6: count matches the year view: "30 classes" under All Years,
+      // "5 classes in Year 3" with a year selected (classSections is
+      // fetched year-scoped, so the number is that year's real classes).
+      change: selectedYear
+        ? `${classSections.length} classes in Year ${selectedYear}`
+        : `${classSections.length} classes`,
     },
     {
       label: 'Homeroom teachers',
@@ -677,18 +712,32 @@ export default function Dashboard() {
   // RLS naturally limits teachers to their own classes' records.
   const handleMarkAllPresent = async () => {
     if (bulkBusy) return;
+    // The class filter value is a section id (names repeat across years), so
+    // the roster narrows by the student's class_section_id, not the name.
     const roster = scopedStudents.filter(
-      s => filterClass === 'all' || s.class_section?.name === filterClass
+      s => filterClass === 'all' || s.class_section_id === filterClass
     );
     if (roster.length === 0) {
       toast('No students in this view yet — nothing to mark', 'info');
       return;
     }
-    const scopeLabel = filterClass === 'all'
+    const scopeLabel = !filterClassSection
       ? 'all students in this view'
-      : `all students in ${filterClass}`;
+      : selectedYear
+        ? `all students in ${filterClassSection.name}`
+        : `all students in Year ${filterClassSection.year_num} ${filterClassSection.name}`;
+    // D3: a today's record with no marker (marked_by empty) is a camera
+    // check-in, the same signal recentActivity uses for isAI above. The
+    // bulk write must not overwrite it, so those students are left out of
+    // the rows below and both messages say so.
+    const cameraMarkedIds = new Set(
+      todayRecords.filter(r => !r.marked_by).map(r => r.student_id)
+    );
+    const skippedCount = roster.filter(s => cameraMarkedIds.has(s.id)).length;
     const confirmed = window.confirm(
-      `Mark ${scopeLabel} present for today (${roster.length} student${roster.length === 1 ? '' : 's'})? This overwrites any existing status.`
+      skippedCount > 0
+        ? `Mark ${scopeLabel} present for today (${roster.length} student${roster.length === 1 ? '' : 's'})? ${skippedCount} ${skippedCount === 1 ? 'student was' : 'students were'} already marked by the camera today and will be skipped. This overwrites any other existing status.`
+        : `Mark ${scopeLabel} present for today (${roster.length} student${roster.length === 1 ? '' : 's'})? This overwrites any existing status.`
     );
     if (!confirmed) return;
 
@@ -709,14 +758,18 @@ export default function Dashboard() {
     // browser clock is not trustworthy, so the column's DB default (now())
     // stamps server time on insert; an existing row keeps its original
     // server timestamp.
-    const rows = roster.map(s => ({
-      student_id: s.id,
-      date: today,
-      status: 'present',
-      arrival_time: arrivalByStudent.get(s.id) ?? null, // keep any AI check-in time
-      notes: 'Marked all present (bulk)',
-      marked_by: user ? user.id : null,
-    }));
+    // Camera check-ins are not in rows (see cameraMarkedIds above): their
+    // row is not sent at all, so the camera's mark for today stays as is.
+    const rows = roster
+      .filter(s => !cameraMarkedIds.has(s.id))
+      .map(s => ({
+        student_id: s.id,
+        date: today,
+        status: 'present',
+        arrival_time: arrivalByStudent.get(s.id) ?? null, // keep any AI check-in time
+        notes: 'Marked all present (bulk)',
+        marked_by: user ? user.id : null,
+      }));
 
     // Chunked upsert so one oversized payload can't fail the whole batch.
     // savedIds tracks exactly which students were persisted, so notifications
@@ -801,7 +854,12 @@ export default function Dashboard() {
     setBulkProgress({ done: 0, total: 0 });
 
     if (failed === 0) {
-      toast(`Marked ${ok} student${ok === 1 ? '' : 's'} present`, 'success');
+      toast(
+        skippedCount > 0
+          ? `Marked ${ok} student${ok === 1 ? '' : 's'} present. ${skippedCount} ${skippedCount === 1 ? 'was' : 'were'} skipped: the camera marked them today.`
+          : `Marked ${ok} student${ok === 1 ? '' : 's'} present`,
+        'success'
+      );
     } else if (ok > 0) {
       toast(`Marked ${ok} present, but ${failed} could not be saved — please try again`, 'warning');
     } else {
@@ -909,12 +967,22 @@ export default function Dashboard() {
     if (refreshAttendance) refreshAttendance();
   };
 
+  // The attendance card's Year select writes straight to the layout's
+  // YearContext (same state as the top bar), so changing it in the card
+  // updates the top bar and every year-scoped card, and the reverse. The
+  // guard covers the no-provider fallback destructured above.
+  const handleCardYearChange = (year) => {
+    if (setSelectedYear) setSelectedYear(year);
+  };
+
   const attendancePanel = (
     <DashboardAttendance
       rows={paged} total={filtered.length} page={page} totalPages={totalPages}
       pageSize={PER_PAGE} onPageChange={setPage} search={search} onSearchChange={setSearch}
-      filterClass={filterClass} onClassChange={setFilterClass} classes={classFilterOptions}
-      selectedYear={selectedYear} sortCol={sortCol} sortDir={sortDir} onSort={handleSort}
+      filterClass={filterClass} onClassChange={setFilterClass} classSections={classFilterSections}
+      selectedYear={selectedYear} onYearChange={handleCardYearChange}
+      yearChoices={yearChoices} allYearsLabel={allYearsLabel} yearChoicesShown={yearChoicesShown}
+      sortCol={sortCol} sortDir={sortDir} onSort={handleSort}
       onEdit={openEditModal}
     />
   );
@@ -1014,7 +1082,7 @@ export default function Dashboard() {
                 <p className="card-subtitle-small">Camera service and face registration</p>
               </div>
               <span className={`live-badge ${aiStatus === 'online' ? '' : 'live-badge-off'}`}>
-                <span className="live-dot" /> {aiStatus === 'online' ? 'AI Online' : 'AI Standby'}
+                <span className="live-dot" /> {aiStatus === 'online' ? 'AI Online' : aiStandby ? 'AI Standby' : 'Not running'}
               </span>
             </div>
 

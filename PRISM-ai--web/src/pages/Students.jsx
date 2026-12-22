@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, Plus, Upload, X, User, Grid3X3, List, CheckCircle, XCircle, Eye, Edit3, Trash2, ArrowUp, ArrowDown, Copy, Link2, UserPlus } from 'lucide-react';
+import { Search, Plus, X, User, Grid3X3, List, CheckCircle, XCircle, Eye, Edit3, Trash2, ArrowUp, ArrowDown, Copy, Link2, UserPlus } from 'lucide-react';
 import { classColors } from '../data/mockData';
 import { useToast } from '../components/Toast';
 import { useYear } from '../layouts/dashboardContexts';
@@ -59,7 +59,18 @@ export default function Students() {
   const [formClassSectionId, setFormClassSectionId] = useState('');
   const [formGender, setFormGender] = useState('male');
   const [formDob, setFormDob] = useState('');
-  const [formPhotoUrl, setFormPhotoUrl] = useState('');
+  // Real photo upload (E4): photo_url stores the storage PATH
+  // ("student-photos/<id>.jpg"), never a public link. formPhotoBlob is the
+  // shrunk JPEG ready for upload, formPhotoPreview its object URL for the
+  // in-form round avatar, formPhotoRemove the pending remove (edit form).
+  const [formPhotoBlob, setFormPhotoBlob] = useState(null);
+  const [formPhotoPreview, setFormPhotoPreview] = useState('');
+  const [formPhotoRemove, setFormPhotoRemove] = useState(false);
+  const [formPhotoError, setFormPhotoError] = useState('');
+  const photoInputRef = useRef(null);
+  // Signed one-hour links for pupils that have a photo, keyed by student id.
+  // photo_url is a storage path, so an <img src> cannot load it directly.
+  const [photoLinksByStudent, setPhotoLinksByStudent] = useState(new Map());
   const [parentMode, setParentMode] = useState('none');
   const [parentSearch, setParentSearch] = useState('');
   const [parentResults, setParentResults] = useState([]);
@@ -210,6 +221,39 @@ export default function Students() {
     return function cleanup() { cancelled = true; };
   }, [dbStudents]);
 
+  // Signed URLs for pupil photos: photo_url stores the storage path, so the
+  // page asks the Express route POST /api/student-photos/links to mint
+  // one-hour signed links with the service-role key. One batched call per
+  // pupils load; a missing or failed link falls back to the initials avatar.
+  useEffect(function fetchPhotoLinks() {
+    const withPhoto = (dbStudents || []).filter(row => row.photo_url).map(row => row.id);
+    if (withPhoto.length === 0) {
+      setPhotoLinksByStudent(new Map());
+      return undefined;
+    }
+    let cancelled = false;
+    fetch('/api/student-photos/links', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+      },
+      body: JSON.stringify({ ids: withPhoto }),
+    })
+      .then(async function handleResponse(response) {
+        if (!response.ok) throw new Error(`Request failed (${response.status})`);
+        const result = await response.json();
+        if (cancelled) return;
+        setPhotoLinksByStudent(new Map(Object.entries(result?.links || {})));
+      })
+      .catch(function handleError(err) {
+        if (cancelled) return;
+        console.warn('Students: photo link lookup failed', err);
+        setPhotoLinksByStudent(new Map());
+      });
+    return function cleanup() { cancelled = true; };
+  }, [dbStudents, session?.access_token]);
+
   // Lookups for the form (years to pick from, class sections filtered by year)
   const { years: yearOptions } = useYears();
   const formYearNumber = formYear === '' ? undefined : Number(formYear);
@@ -303,6 +347,7 @@ export default function Students() {
       dob: row.dob || null,
       age,
       photoUrl: row.photo_url || null,
+      photoSrc: photoLinksByStudent.get(row.id) || null,
       attendanceRate: rateStats ? rateStats.rate : null,
       attendanceStats: rateStats,
       faceRegistered: isEnrolled(row),
@@ -312,7 +357,7 @@ export default function Students() {
       parentCount: parents.length,
       parentLinks: parents,
     };
-  }), [dbStudents, isEnrolled, parentsByStudent, ratesByStudent]);
+  }), [dbStudents, isEnrolled, parentsByStudent, ratesByStudent, photoLinksByStudent]);
 
   const filtered = students.filter(s => {
     const matchYear = filterYear === 'all' || s.year === Number(filterYear);
@@ -399,7 +444,10 @@ export default function Students() {
     setFormClassSectionId('');
     setFormGender('male');
     setFormDob('');
-    setFormPhotoUrl('');
+    setFormPhotoBlob(null);
+    setFormPhotoPreview('');
+    setFormPhotoRemove(false);
+    setFormPhotoError('');
     setParentMode('none');
     setParentSearch('');
     setParentResults([]);
@@ -440,7 +488,8 @@ export default function Students() {
     setFormClassSectionId(s.classId || '');
     setFormGender((s.rawGender || 'male').toLowerCase().startsWith('f') ? 'female' : 'male');
     setFormDob(s.dob || '');
-    setFormPhotoUrl(s.photoUrl || '');
+    setFormPhotoRemove(false);
+    setFormPhotoError('');
     setShowModal(true);
   };
 
@@ -469,6 +518,109 @@ export default function Students() {
     ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
   });
 
+  // Shrink the chosen picture on a canvas so the longest side is at most 600
+  // pixels and encode it as JPEG quality 85, keeping pupil photos small and
+  // uniform whatever the camera produced.
+  const shrinkPhoto = (file) => new Promise((resolve, reject) => {
+    const sourceUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(sourceUrl);
+      const scale = Math.min(1, 600 / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob); else reject(new Error('Could not process the picture'));
+      }, 'image/jpeg', 0.85);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(sourceUrl);
+      reject(new Error('Could not read the picture'));
+    };
+    image.src = sourceUrl;
+  });
+
+  const handlePhotoChosen = async (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setFormPhotoError('Choose a JPEG, PNG or WebP picture');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setFormPhotoError('That file is too large (8 MB at most)');
+      return;
+    }
+    setFormPhotoError('');
+    try {
+      const blob = await shrinkPhoto(file);
+      setFormPhotoBlob(blob);
+      setFormPhotoRemove(false);
+      if (formPhotoPreview) URL.revokeObjectURL(formPhotoPreview);
+      setFormPhotoPreview(URL.createObjectURL(blob));
+    } catch (err) {
+      console.warn('Students: photo processing failed', err);
+      setFormPhotoError('Could not process that picture. Try another file.');
+    }
+  };
+
+  // Marks the photo for removal; the object is deleted and photo_url cleared
+  // only when Save is pressed.
+  const handleRemovePhotoClick = () => {
+    if (formPhotoPreview) URL.revokeObjectURL(formPhotoPreview);
+    setFormPhotoPreview('');
+    setFormPhotoBlob(null);
+    setFormPhotoRemove(true);
+  };
+
+  // Upload the shrunk JPEG to the private bucket at "<student id>.jpg"
+  // (upsert replaces any earlier photo at the same path), then point the
+  // pupil's photo_url at the storage path, never a public link.
+  const uploadStudentPhoto = async (studentId) => {
+    const path = `student-photos/${studentId}.jpg`;
+    const { error: uploadError } = await supabase.storage
+      .from('student-photos')
+      .upload(path, formPhotoBlob, { upsert: true, contentType: 'image/jpeg' });
+    if (uploadError) {
+      console.error('Students: photo upload failed', uploadError);
+      return uploadError.message || 'Could not upload the photo';
+    }
+    const { error: updateError } = await supabase
+      .from('students')
+      .update({ photo_url: path })
+      .eq('id', studentId);
+    if (updateError) {
+      console.error('Students: photo path save failed', updateError);
+      return updateError.message || 'Could not link the photo to the student';
+    }
+    return null;
+  };
+
+  // Delete the stored photo object and clear photo_url (edit form's
+  // "Remove photo", applied on Save).
+  const removeStudentPhoto = async (studentId) => {
+    const { error: removeError } = await supabase.storage
+      .from('student-photos')
+      .remove([`student-photos/${studentId}.jpg`]);
+    if (removeError) {
+      console.error('Students: photo delete failed', removeError);
+      return removeError.message || 'Could not delete the photo';
+    }
+    const { error: updateError } = await supabase
+      .from('students')
+      .update({ photo_url: null })
+      .eq('id', studentId);
+    if (updateError) {
+      console.error('Students: photo clear failed', updateError);
+      return updateError.message || 'Could not clear the photo';
+    }
+    return null;
+  };
+
   const handleSubmitStudent = async () => {
     if (parentLinkComplete) {
       setShowModal(false);
@@ -495,7 +647,6 @@ export default function Students() {
           class_section_id: formClassSectionId,
           gender: formGender,
           dob: formDob || null,
-          photo_url: formPhotoUrl.trim() || null,
         };
         const { data, error: insertError } = await supabase.from('students').insert(payload).select('id').single();
         if (insertError) {
@@ -504,6 +655,13 @@ export default function Students() {
           return;
         }
         studentId = data.id;
+        if (formPhotoBlob) {
+          const photoError = await uploadStudentPhoto(studentId);
+          if (photoError) {
+            toast(photoError, 'error');
+            return;
+          }
+        }
         setStudentSavedForLink({ id: studentId, name: payload.full_name });
         refresh();
       } else {
@@ -519,12 +677,18 @@ export default function Students() {
           class_section_id: formClassSectionId,
           gender: formGender,
           dob: formDob || null,
-          photo_url: formPhotoUrl.trim() || null,
         };
         const { error: updateError } = await supabase.from('students').update(payload).eq('id', studentId);
         if (updateError) {
           console.error('Students: update failed', updateError);
           toast(updateError.message || 'Could not save changes', 'error');
+          return;
+        }
+        const photoError = formPhotoRemove
+          ? await removeStudentPhoto(studentId)
+          : (formPhotoBlob ? await uploadStudentPhoto(studentId) : null);
+        if (photoError) {
+          toast(photoError, 'error');
           return;
         }
         if (modalMode !== 'edit') setStudentSavedForLink({ id: studentId, name: payload.full_name });
@@ -655,6 +819,17 @@ export default function Students() {
     if (!studentToDelete) return;
     setDeleting(true);
     try {
+      // Delete the stored photo object first (best effort): the pupil row is
+      // about to disappear, so its photo path would otherwise be unreachable
+      // garbage in the private bucket.
+      if (studentToDelete.photoUrl) {
+        const { error: photoRemoveError } = await supabase.storage
+          .from('student-photos')
+          .remove([studentToDelete.photoUrl]);
+        if (photoRemoveError) {
+          console.warn('Students: photo cleanup on delete failed', photoRemoveError);
+        }
+      }
       const { error: deleteError } = await supabase
         .from('students')
         .delete()
@@ -787,8 +962,8 @@ export default function Students() {
             return (
               <div key={s.id} className="student-card">
                 <span className={`tape ${tapeSpot}`} />
-                {s.photoUrl ? (
-                  <img src={s.photoUrl} alt={s.name} className={`student-avatar-lg avatar ${avatarColor}`} />
+                {s.photoSrc ? (
+                  <img src={s.photoSrc} alt={s.name} className={`student-avatar-lg avatar ${avatarColor}`} />
                 ) : (
                   <div className={`student-avatar-lg avatar ${avatarColor}`}>{initials}</div>
                 )}
@@ -855,7 +1030,11 @@ export default function Students() {
                   <tr key={s.id}>
                     <td>
                       <div className="table-student-name">
-                        <div className="avatar">{(s.name || '').split(' ').map(n => n[0]).join('')}</div>
+                        {s.photoSrc ? (
+                          <img src={s.photoSrc} alt={s.name} className="avatar student-photo-avatar" />
+                        ) : (
+                          <div className="avatar">{(s.name || '').split(' ').map(n => n[0]).join('')}</div>
+                        )}
                         <Link to={`/dashboard/students/${s.id}`} className="pencil-link">{s.name}</Link>
                       </div>
                     </td>
@@ -902,8 +1081,8 @@ export default function Students() {
               <button className="modal-close-btn" onClick={() => setSelectedStudent(null)}><X size={20} /></button>
             </div>
             <div className="detail-top">
-              {selectedStudent.photoUrl ? (
-                <img src={selectedStudent.photoUrl} alt={selectedStudent.name} className="detail-avatar" />
+              {selectedStudent.photoSrc ? (
+                <img src={selectedStudent.photoSrc} alt={selectedStudent.name} className="detail-avatar" />
               ) : (
                 <div className="detail-avatar"><User size={40} /></div>
               )}
@@ -973,10 +1152,10 @@ export default function Students() {
           ) : (
           <>
             {modalMode === 'add' && (
-              <div className="face-upload">
-                <Upload size={32} />
+              <div className="face-upload face-upload-hint">
                 <p>Student details are separate from face enrollment</p>
                 <small>Add the student and class first. Face enrollment is optional and can be done later after parent consent.</small>
+                <p className="face-upload-photo-hint">You can add a photo below.</p>
               </div>
             )}
 
@@ -1062,14 +1241,42 @@ export default function Students() {
             </div>
 
             <div className="form-group">
-              <label>Photo URL <span className="user-form-hint">(optional)</span></label>
-              <input
-                type="text"
-                placeholder="https://..."
-                value={formPhotoUrl}
-                onChange={e => setFormPhotoUrl(e.target.value)}
-                disabled={submitting}
-              />
+              <label>Photo <span className="user-form-hint">(optional)</span></label>
+              <div className="student-photo-controls">
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="student-photo-input"
+                  onChange={handlePhotoChosen}
+                  disabled={submitting}
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => photoInputRef.current?.click()}
+                  disabled={submitting}
+                >Choose photo</button>
+                {formPhotoPreview && (
+                  <img src={formPhotoPreview} alt="Photo preview" className="avatar student-photo-preview" />
+                )}
+                {!formPhotoPreview && !formPhotoRemove && modalMode === 'edit' && photoLinksByStudent.get(editingStudentId) && (
+                  <img
+                    src={photoLinksByStudent.get(editingStudentId)}
+                    alt="Current photo"
+                    className="avatar student-photo-preview"
+                  />
+                )}
+                {modalMode === 'edit' && !formPhotoRemove && (formPhotoPreview || photoLinksByStudent.get(editingStudentId)) && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={handleRemovePhotoClick}
+                    disabled={submitting}
+                  >Remove photo</button>
+                )}
+              </div>
+              {formPhotoError && <span className="field-error">{formPhotoError}</span>}
             </div>
 
             {studentSavedForLink && (

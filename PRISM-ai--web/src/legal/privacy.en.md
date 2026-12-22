@@ -16,7 +16,7 @@ The **Data Protection Officer (DPO)** contact point for this system (required un
 
 - **Name**: Director of PRISM-AI
 - **Email**: forprojectdump@gmail.com
-- **Postal address**: *School office address.*
+- **Postal address**: care of the school office, through the Contact Teacher card of the Parent Portal.
 
 You may contact the DPO at any time about your data.
 

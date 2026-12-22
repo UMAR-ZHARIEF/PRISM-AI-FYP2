@@ -3,9 +3,9 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import { apiUrl } from '../lib/api';
 import './AdminConsents.css';
 
-// Timestamps from the route (asked_at, revoked_at) are ISO instants. The
+// Timestamps from the route (decided_at, revoked_at) are ISO instants. The
 // tables show the calendar date in the app's usual en-GB short form, or null
-// when there is no date to show (a pupil never asked, a refused pupil).
+// when there is no date to show (a pupil whose parent has not answered).
 function shortDate(value) {
   if (!value) return null;
   const date = new Date(value);
@@ -24,6 +24,43 @@ function PupilCell({ pupil }) {
     </td>
   );
 }
+
+// The route answers four lists: granted, refused, withdrawn and pending.
+// While the back end still runs the previous build it answers { pending,
+// withdrawn } where withdrawn mixes the refused pupils in, each row carrying
+// its status word. Derive the same four lists either way so the page never
+// breaks between the two deploys (the old answer has no granted data, so
+// that card stays empty until the back end restarts).
+function splitLists(body) {
+  if (Array.isArray(body?.granted) || Array.isArray(body?.refused)) {
+    return {
+      granted: body.granted ?? [],
+      refused: body.refused ?? [],
+      withdrawn: body.withdrawn ?? [],
+      pending: body.pending ?? [],
+    };
+  }
+  const mixed = Array.isArray(body?.withdrawn) ? body.withdrawn : [];
+  return {
+    granted: [],
+    refused: mixed.filter((row) => row.status === 'refused'),
+    withdrawn: mixed.filter((row) => row.status !== 'refused'),
+    pending: Array.isArray(body?.pending) ? body.pending : [],
+  };
+}
+
+// One shared order for every card: year, then class, then name.
+const byYearClassName = (a, b) => (a.year_num - b.year_num)
+  || String(a.class_name ?? '').localeCompare(String(b.class_name ?? ''))
+  || String(a.full_name ?? '').localeCompare(String(b.full_name ?? ''));
+
+const YEARS = [1, 2, 3, 4, 5, 6];
+
+const ANSWER_CARDS = [
+  { key: 'yes', label: 'Said yes' },
+  { key: 'no', label: 'Said no' },
+  { key: 'pending', label: 'Not answered' },
+];
 
 export default function AdminConsents() {
   const { session, loading: authLoading } = useAuth();
@@ -68,9 +105,79 @@ export default function AdminConsents() {
     };
   }, [authLoading, token]);
 
-  const counts = consents?.counts ?? { pending: 0, granted: 0, withdrawn: 0, refused: 0 };
-  const pending = consents?.pending ?? [];
-  const withdrawn = consents?.withdrawn ?? [];
+  // Filter controls: search text, year ("" or "1" to "6") and class ("" or a
+  // class name found for the chosen year).
+  const [search, setSearch] = useState('');
+  const [yearFilter, setYearFilter] = useState('');
+  const [classFilter, setClassFilter] = useState('');
+  // Show or hide each card. All three shown by default; a hidden card's
+  // button looks unpressed.
+  const [showCards, setShowCards] = useState({ yes: true, no: true, pending: true });
+
+  const lists = splitLists(consents);
+
+  // Card 2 is refused and withdrawn together ("Said no"): every row keeps
+  // the answer word from the list it came from, never guessed from a null
+  // date (withdrawn = a yes that was revoked, refused = a no).
+  const noRows = [
+    ...lists.refused.map((row) => ({ ...row, answer: 'No' })),
+    ...lists.withdrawn.map((row) => ({
+      ...row,
+      answer: shortDate(row.revoked_at) ? `Withdrawn on ${shortDate(row.revoked_at)}` : 'Withdrawn',
+    })),
+  ].sort(byYearClassName);
+
+  // Classes found for the chosen year ("" = every year) across all pupils.
+  const everyRow = [...lists.granted, ...lists.refused, ...lists.withdrawn, ...lists.pending];
+  const wantedYear = yearFilter === '' ? null : Number(yearFilter);
+  const classOptions = [...new Set(everyRow
+    .filter((row) => wantedYear === null || row.year_num === wantedYear)
+    .map((row) => row.class_name)
+    .filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+
+  function handleYearChange(value) {
+    setYearFilter(value);
+    // A class missing in the newly chosen year falls back to All classes.
+    if (classFilter !== '') {
+      const year = value === '' ? null : Number(value);
+      const found = everyRow.some((row) => (year === null || row.year_num === year)
+        && row.class_name === classFilter);
+      if (!found) setClassFilter('');
+    }
+  }
+
+  function clearFilters() {
+    setSearch('');
+    setYearFilter('');
+    setClassFilter('');
+    // Clear filters brings every card back: the chips are show or hide
+    // toggles, so a hidden card would otherwise stay hidden.
+    setShowCards({ yes: true, no: true, pending: true });
+  }
+
+  function toggleCard(key) {
+    setShowCards((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  // Search matches case-insensitively on the pupil's name, the parent's name
+  // and the phone, on top of the year and class picks.
+  const needle = search.trim().toLowerCase();
+  const filterActive = needle !== '' || yearFilter !== '' || classFilter !== '';
+  const matches = (row) => {
+    if (yearFilter !== '' && row.year_num !== wantedYear) return false;
+    if (classFilter !== '' && row.class_name !== classFilter) return false;
+    if (needle !== '') {
+      const haystack = `${row.full_name ?? ''} ${row.parent_name ?? ''} ${row.parent_phone ?? ''}`.toLowerCase();
+      if (!haystack.includes(needle)) return false;
+    }
+    return true;
+  };
+  const yesRows = lists.granted.filter(matches);
+  const noFiltered = noRows.filter(matches);
+  const pendingRows = lists.pending.filter(matches);
+  // Card titles: the list total, or "x of y" while a filter is active.
+  const countLabel = (filtered, total) => (filterActive ? `${filtered.length} of ${total.length}` : `${filtered.length}`);
 
   return (
     <div className="adminconsents-page">
@@ -81,6 +188,12 @@ export default function AdminConsents() {
             Parent answers for face data: who said yes, who said no, and who has not answered.
           </p>
         </div>
+      </div>
+
+      <div className="adminconsents-legend">
+        <p>Yes: feeling readings and face registration are allowed.</p>
+        <p>No or withdrawn: feeling readings stop.</p>
+        <p>Not answered: attendance by camera continues on an earlier yes; feeling readings wait.</p>
       </div>
 
       <p className="adminconsents-note">
@@ -96,71 +209,162 @@ export default function AdminConsents() {
 
       {fetchState === 'ok' && (
         <>
-          <div className="adminconsents-card">
-            <h2 className="adminconsents-card-title">
-              Parents who have not answered ({counts.pending})
-            </h2>
-            {pending.length === 0 ? (
-              <p className="adminconsents-empty">Every parent has answered.</p>
-            ) : (
-              <table className="adminconsents-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Pupil</th>
-                    <th scope="col">Parent</th>
-                    <th scope="col">Phone</th>
-                    <th scope="col">Asked on</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pending.map((row) => (
-                    <tr key={row.student_id}>
-                      <PupilCell pupil={row} />
-                      <td>{row.parent_name ?? 'No parent linked'}</td>
-                      <td className="adminconsents-phone">{row.parent_phone ?? ''}</td>
-                      <td>{shortDate(row.asked_at) ?? 'Never'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+          <div className="adminconsents-card adminconsents-filter-card">
+            <div className="adminconsents-filters">
+              <div className="adminconsents-filter-field">
+                <label className="adminconsents-filter-label" htmlFor="adminconsents-search">Search</label>
+                <input
+                  id="adminconsents-search"
+                  type="search"
+                  className="adminconsents-search"
+                  placeholder="Pupil, parent or phone"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <div className="adminconsents-filter-field">
+                <label className="adminconsents-filter-label" htmlFor="adminconsents-year">Year</label>
+                <select
+                  id="adminconsents-year"
+                  className="adminconsents-select"
+                  value={yearFilter}
+                  onChange={(e) => handleYearChange(e.target.value)}
+                >
+                  <option value="">All years</option>
+                  {YEARS.map((y) => <option key={y} value={y}>Year {y}</option>)}
+                </select>
+              </div>
+              <div className="adminconsents-filter-field">
+                <label className="adminconsents-filter-label" htmlFor="adminconsents-class">Class</label>
+                <select
+                  id="adminconsents-class"
+                  className="adminconsents-select"
+                  value={classFilter}
+                  onChange={(e) => setClassFilter(e.target.value)}
+                >
+                  <option value="">All classes</option>
+                  {classOptions.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </div>
+              <div className="adminconsents-card-buttons">
+                {ANSWER_CARDS.map((card) => (
+                  <button
+                    key={card.key}
+                    type="button"
+                    className={`btn ${showCards[card.key] ? 'btn-primary' : 'btn-outline'}`}
+                    aria-pressed={showCards[card.key]}
+                    onClick={() => toggleCard(card.key)}
+                  >
+                    {card.label}
+                  </button>
+                ))}
+                <button type="button" className="btn btn-outline" onClick={clearFilters}>
+                  Clear filters
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div className="adminconsents-card">
-            <h2 className="adminconsents-card-title">
-              Withdrawn or refused ({counts.withdrawn + counts.refused})
-            </h2>
-            {withdrawn.length === 0 ? (
-              <p className="adminconsents-empty">None.</p>
-            ) : (
-              <table className="adminconsents-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Pupil</th>
-                    <th scope="col">Parent</th>
-                    <th scope="col">Withdrawn on</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {withdrawn.map((row) => (
-                    <tr key={row.student_id}>
-                      <PupilCell pupil={row} />
-                      <td>{row.parent_name ?? 'No parent linked'}</td>
-                      {/* F5: the label comes from the row's status word from
-                          the route, never guessed from a null date. */}
-                      <td>
-                        {row.status === 'refused'
-                          ? 'Refused'
-                          : (shortDate(row.revoked_at)
-                            ? `Withdrawn on ${shortDate(row.revoked_at)}`
-                            : 'Withdrawn')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
+          {showCards.yes && (
+            <div className="adminconsents-card">
+              <h2 className="adminconsents-card-title">
+                Said yes ({countLabel(yesRows, lists.granted)})
+              </h2>
+              {yesRows.length === 0 ? (
+                <p className="adminconsents-empty">{filterActive ? 'No pupils match these filters.' : 'None.'}</p>
+              ) : (
+                <div className="adminconsents-table-scroll">
+                  <table className="adminconsents-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Pupil</th>
+                        <th scope="col">Parent</th>
+                        <th scope="col">Phone</th>
+                        <th scope="col">Answered on</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {yesRows.map((row) => (
+                        <tr key={row.student_id}>
+                          <PupilCell pupil={row} />
+                          <td>{row.parent_name ?? 'No parent linked'}</td>
+                          <td className="adminconsents-phone">{row.parent_phone ?? ''}</td>
+                          <td>{shortDate(row.decided_at) ?? ''}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {showCards.no && (
+            <div className="adminconsents-card">
+              <h2 className="adminconsents-card-title">
+                Said no ({countLabel(noFiltered, noRows)})
+              </h2>
+              {noFiltered.length === 0 ? (
+                <p className="adminconsents-empty">{filterActive ? 'No pupils match these filters.' : 'None.'}</p>
+              ) : (
+                <div className="adminconsents-table-scroll">
+                  <table className="adminconsents-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Pupil</th>
+                        <th scope="col">Parent</th>
+                        <th scope="col">Phone</th>
+                        <th scope="col">Answer</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {noFiltered.map((row) => (
+                        <tr key={row.student_id}>
+                          <PupilCell pupil={row} />
+                          <td>{row.parent_name ?? 'No parent linked'}</td>
+                          <td className="adminconsents-phone">{row.parent_phone ?? ''}</td>
+                          <td>{row.answer}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {showCards.pending && (
+            <div className="adminconsents-card">
+              <h2 className="adminconsents-card-title">
+                Not answered ({countLabel(pendingRows, lists.pending)})
+              </h2>
+              {pendingRows.length === 0 ? (
+                <p className="adminconsents-empty">{filterActive ? 'No pupils match these filters.' : 'Every parent has answered.'}</p>
+              ) : (
+                <div className="adminconsents-table-scroll">
+                  <table className="adminconsents-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Pupil</th>
+                        <th scope="col">Parent</th>
+                        <th scope="col">Phone</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pendingRows.map((row) => (
+                        <tr key={row.student_id}>
+                          <PupilCell pupil={row} />
+                          <td>{row.parent_name ?? 'No parent linked'}</td>
+                          <td className="adminconsents-phone">{row.parent_phone ?? ''}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
         </>
       )}
     </div>

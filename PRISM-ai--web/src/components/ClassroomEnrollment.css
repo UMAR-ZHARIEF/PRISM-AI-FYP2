@@ -1,0 +1,170 @@
+/* ============================================================
+   CLASSROOM ENROLLMENT - live preview from the recognition camera
+   Lives inside the "Enroll a new face" card on AdminPanel, next to
+   the browser-camera enrollment component. Rounded rectangles on
+   purpose: this panel reads as a monitor card, not cut paper.
+   ============================================================ */
+
+.enrollclass {
+  margin-top: 18px;
+}
+
+/* --- Header: who is enrolling + captures progress ------------- */
+.enrollclass-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.enrollclass-name {
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  margin-top: 4px;
+}
+.enrollclass-camera {
+  font-family: var(--body);
+  font-size: 14px;
+  color: var(--ink-soft);
+  margin-top: 6px;
+}
+/* n / 5 counter: same idea as the browser component's, rounded. */
+.enrollclass-count {
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.enrollclass-count strong {
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 900;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+}
+
+/* --- Static note + live stage ---------------------------------- */
+.enrollclass-note {
+  margin: 10px 0 0;
+  font-family: var(--body);
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.enrollclass-stage {
+  position: relative;
+  width: 100%;
+  max-width: 640px;
+  min-height: 220px;
+  margin: 12px auto 0;
+  background: var(--ink);
+  border: 3px solid var(--ink);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: var(--shadow-paper);
+}
+.enrollclass-frame {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.enrollclass-veil {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  padding: 12px;
+  color: var(--paper-light);
+  font-family: var(--body);
+  font-size: 17px;
+}
+/* The waiting veil covers the stage while the stream mounts: the canvas
+   shows nothing until its first frame arrives, so the veil floats over the
+   stage instead of stacking under it. */
+.enrollclass-veil.is-covering {
+  position: absolute;
+  inset: 0;
+}
+
+/* --- Status + pose prompt -------------------------------------- */
+.enrollclass-guidance {
+  display: inline-block;
+  margin: 14px 0 0;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border-left: 4px solid var(--yellow);
+  background: rgba(242, 199, 68, 0.22);
+  font-family: var(--body);
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.enrollclass-guidance.tone-ok { border-left-color: var(--green); background: rgba(79, 167, 100, 0.16); }
+.enrollclass-guidance.tone-warn { border-left-color: var(--yellow); background: rgba(242, 199, 68, 0.22); }
+
+.enrollclass-pose {
+  margin: 8px 0 0;
+  font-family: var(--display);
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+/* --- Dots: five captures, filled per banked capture ------------- */
+.enrollclass-dots {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+.enrollclass-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+}
+.enrollclass-dot.is-filled { background: var(--green); }
+
+/* --- Buttons ---------------------------------------------------- */
+.enrollclass-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+/* --- Saved / error / ended panel -------------------------------- */
+.enrollclass-ended {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+}
+.enrollclass-ended.is-error {
+  border-color: var(--red);
+  background: rgba(224, 74, 63, 0.1);
+}
+.enrollclass-ended-title {
+  font-family: var(--display);
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--ink);
+}
+.enrollclass-ended.is-error .enrollclass-ended-title { color: var(--red); }
+.enrollclass-ended-body {
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  margin: 6px 0 12px;
+}

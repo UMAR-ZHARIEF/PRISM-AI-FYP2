@@ -124,7 +124,7 @@ Anda mempunyai hak untuk:
 Untuk sebarang pertanyaan tentang Notis ini:
 
 - **Pegawai Perlindungan Data**: Director of PRISM-AI, forprojectdump@gmail.com
-- **Pejabat Sekolah**: *(alamat, telefon)*
+- **Pejabat Sekolah**: Tulis kepada guru anak anda melalui kad Contact Teacher dalam Portal Ibu Bapa; alamat dan nombor telefon sekolah akan dipaparkan di sana setelah pejabat sekolah mengesahkannya.
 
 Untuk aduan bebas:
 

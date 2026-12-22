@@ -124,7 +124,7 @@ You have the right to:
 For any questions about this Notice:
 
 - **Data Protection Officer**: Director of PRISM-AI, forprojectdump@gmail.com
-- **School Office**: *(address, phone)*
+- **School Office**: Write to your child's teacher through the Contact Teacher card of the Parent Portal; the school's address and phone are published there once the school office confirms them.
 
 For independent complaints:
 

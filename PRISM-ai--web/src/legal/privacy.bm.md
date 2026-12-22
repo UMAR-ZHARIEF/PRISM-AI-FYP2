@@ -16,7 +16,7 @@ Titik hubungan **Pegawai Perlindungan Data (DPO)** untuk sistem ini (dikehendaki
 
 - **Nama**: Director of PRISM-AI
 - **E-mel**: forprojectdump@gmail.com
-- **Alamat pos**: *Alamat pejabat sekolah.*
+- **Alamat pos**: untuk perhatian pejabat sekolah, melalui kad Contact Teacher dalam Portal Ibu Bapa.
 
 Anda boleh menghubungi DPO pada bila-bila masa tentang data anda.
 

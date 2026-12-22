@@ -277,6 +277,7 @@
 .student-slip {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   background: var(--paper-light);
@@ -344,6 +345,24 @@
 
 .slip-right {
   flex-shrink: 0;
+}
+
+/* === CAMERA MARK NOTE (D3: say the mark came from the camera) === */
+/* Full-width line under the row so the second sentence stays one short
+   line on the phone width instead of squeezing beside the buttons. */
+.slip-camera-note {
+  width: 100%;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 2px dashed var(--paper-deep);
+}
+.slip-camera-line {
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--ink-soft);
+  margin: 0;
 }
 
 /* === TOGGLE BUTTONS ====================================== */
@@ -447,5 +466,7 @@
   .toggle-group { width: 100%; }
   .toggle-btn { flex: 1; justify-content: center; }
   .toggle-btn span { display: none; }
+  .slip-camera-note { padding-top: 10px; }
+  .slip-camera-line { font-size: 13px; }
   .class-picker-grid { grid-template-columns: 1fr; }
 }

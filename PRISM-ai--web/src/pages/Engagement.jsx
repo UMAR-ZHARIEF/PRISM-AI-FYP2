@@ -89,6 +89,19 @@ export default function Engagement() {
     return groupRiskByClass(risks);
   }, [risks]);
 
+  // ONE at-risk rule for the whole page: a pupil is at risk on the page
+  // when the Risk Overview band says High (the same rule the trend alerts
+  // use). The At-Risk Count card and the table column both read this map,
+  // so every at-risk number on the page answers the same question. The
+  // same-day at_risk flag on the summary rows is NOT used here: the
+  // class-average gate can un-flag that flag while the band still says
+  // High, which is exactly the contradiction this rule removes.
+  const riskBandById = useMemo(function mapRiskBands() {
+    const byId = new Map();
+    risks.forEach(function putBand(r) { byId.set(r.id, r.band); });
+    return byId;
+  }, [risks]);
+
   // One handler refreshes both fetches; the date picker drives both because
   // they share the same date state.
   function refreshAll() {
@@ -189,10 +202,14 @@ export default function Engagement() {
                   <p>Attentive Average</p>
                 </div>
               </div>
-              <div className={`stat-card ${stats.atRiskCount > 0 ? 's-red' : ''}`}>
+              {/* At-Risk Count = the Risk Overview High count for the same
+                  date and scope (the band rule the alerts use). Unknown,
+                  not zero, while the risk fetch is in flight or failed: a
+                  failed fetch must never read as good news. */}
+              <div className={`stat-card ${riskChipStats.high > 0 ? 's-red' : ''}`}>
                 <span className="tape br" />
                 <div className="stat-info">
-                  <h3 className="mono">{loading ? '—' : stats.atRiskCount}</h3>
+                  <h3 className="mono">{loading || riskLoading || riskError ? '—' : riskChipStats.high}</h3>
                   <p>At-Risk Count</p>
                 </div>
               </div>
@@ -298,6 +315,14 @@ export default function Engagement() {
                     const avatarColor = AVA_COLORS[i % AVA_COLORS.length];
                     const emotionKey = (s.dominantEmotion || '').toLowerCase();
                     const emotionTone = EMOTION_TONES[emotionKey] || 'k';
+                    // Same band rule as the At-Risk Count card: High means
+                    // At Risk, any other band means OK. While the risk
+                    // fetch is in flight or failed the verdict is unknown
+                    // and the cell stays neutral instead of claiming OK.
+                    const band = riskBandById.get(s.id);
+                    const riskVerdict = riskLoading || riskError
+                      ? 'unknown'
+                      : (band === 'high' ? 'risk' : 'ok');
                     return (
                       <tr key={s.id}>
                         <td>
@@ -328,9 +353,11 @@ export default function Engagement() {
                             : <span className="mono">—</span>}
                         </td>
                         <td>
-                          {s.atRisk
+                          {riskVerdict === 'risk'
                             ? <span className="badge badge-absent">At Risk</span>
-                            : <span className="badge badge-present">OK</span>}
+                            : riskVerdict === 'ok'
+                              ? <span className="badge badge-present">OK</span>
+                              : <span className="mono">—</span>}
                         </td>
                       </tr>
                     );

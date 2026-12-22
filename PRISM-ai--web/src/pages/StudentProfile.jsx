@@ -961,8 +961,10 @@ export default function StudentProfile() {
         </div>
       </div>
 
-      {/* ADMIN-ONLY: EDIT ATTENDANCE MODAL */}
-      {isAdmin && editOpen && todayRecord && (
+      {/* EDIT ATTENDANCE MODAL: all staff. The button above renders for every
+          role, so the modal must too; RLS (0006) scopes teachers to their own
+          students and refuses the rest. */}
+      {editOpen && todayRecord && (
         <div className="modal-overlay" onClick={closeEditModal}>
           <div
             className="modal sprofile-edit-modal"

@@ -468,6 +468,22 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
   const chosenDateIsPast = dateISO !== todayISODate();
   const locked = submitted || (!chosenDateIsPast && dbSubmitted);
 
+  // D3: recognise records written by the camera. The camera write stores
+  // marked_by null (server.js, notes "AI detection from ...") while every
+  // teacher write stores the user id (useMarkAttendance), the same signal
+  // the Dashboard already relies on. Such a row is locked today: its mark
+  // came from the camera and must not be overwritten from this page. Past
+  // days stay correctable through the replace confirm (items 26/27), so
+  // the map only applies to the chosen day when it is today.
+  const cameraMarked = useMemo(() => {
+    if (chosenDateIsPast) return {};
+    const map = {};
+    (existingRecords || []).forEach(r => {
+      if (r.student_id && !r.marked_by) map[r.student_id] = r;
+    });
+    return map;
+  }, [existingRecords, chosenDateIsPast]);
+
   const setStudentStatus = (studentId, status) => {
     setStatusOverrides(prev => ({ ...prev, [studentId]: status }));
     setArrivalOverrides(prev => {
@@ -625,7 +641,10 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
     // Item 28: a row without a student id cannot be saved; it is skipped and
     // every row that can be saved still goes through, so the save never
     // fails as a whole because of one pupil.
-    const toSave = students.filter(s => statuses[s.id] && s.id);
+    // D3: rows already marked by the camera are skipped here too, so the
+    // submit never overwrites a camera mark even though the row counts as
+    // marked in the summary above.
+    const toSave = students.filter(s => statuses[s.id] && s.id && !cameraMarked[s.id]);
     if (toSave.length === 0) return;
 
     // Item 27: a second save over an already saved class-day is never
@@ -721,6 +740,11 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
             const initials = fullName.split(' ').map(n => n[0]).filter(Boolean).join('').slice(0, 2).toUpperCase();
             const genderLabel = (student.gender || '').toLowerCase().startsWith('f') ? 'Female' : 'Male';
             const time = status && status !== 'absent' ? formatArrivalTime(arrivalTimes[student.id]) : null;
+            // D3: provenance of today's mark when it came from the camera.
+            const cameraRecord = cameraMarked[student.id] || null;
+            const cameraTime = cameraRecord && cameraRecord.arrival_time
+              ? formatArrivalTime(cameraRecord.arrival_time)
+              : null;
             const avatarColors = ['r', 'y', 'b', 'g', 'o'];
             const avatarColor = avatarColors[idx % avatarColors.length];
             const tapeSpots = ['tl', 'tr', 'br', 'bl'];
@@ -749,10 +773,12 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
                 </div>
                 <div className="slip-right">
                   <div className="toggle-group">
+                    {/* D3: a camera-written row keeps its buttons visible but
+                        disabled; the note below says where the mark is from. */}
                     <button
                       className={`toggle-btn toggle-present ${status === 'present' ? 'active' : ''}`}
-                      onClick={() => !locked && !saving && setStudentStatus(student.id, 'present')}
-                      disabled={locked || saving}
+                      onClick={() => !locked && !saving && !cameraRecord && setStudentStatus(student.id, 'present')}
+                      disabled={locked || saving || Boolean(cameraRecord)}
                       aria-label="Mark present"
                     >
                       <Check size={16} />
@@ -760,8 +786,8 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
                     </button>
                     <button
                       className={`toggle-btn toggle-absent ${status === 'absent' ? 'active' : ''}`}
-                      onClick={() => !locked && !saving && setStudentStatus(student.id, 'absent')}
-                      disabled={locked || saving}
+                      onClick={() => !locked && !saving && !cameraRecord && setStudentStatus(student.id, 'absent')}
+                      disabled={locked || saving || Boolean(cameraRecord)}
                       aria-label="Mark absent"
                     >
                       <X size={16} />
@@ -769,8 +795,8 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
                     </button>
                     <button
                       className={`toggle-btn toggle-late ${status === 'late' ? 'active' : ''}`}
-                      onClick={() => !locked && !saving && setStudentStatus(student.id, 'late')}
-                      disabled={locked || saving}
+                      onClick={() => !locked && !saving && !cameraRecord && setStudentStatus(student.id, 'late')}
+                      disabled={locked || saving || Boolean(cameraRecord)}
                       aria-label="Mark late"
                     >
                       <Clock size={16} />
@@ -778,6 +804,16 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
                     </button>
                   </div>
                 </div>
+                {cameraRecord && (
+                  <div className="slip-camera-note">
+                    <p className="slip-camera-line">
+                      {`Marked ${status} by the camera${cameraTime ? ` at ${cameraTime}` : ''}`}
+                    </p>
+                    <p className="slip-camera-line">
+                      {"To change it, use Edit today's record on the pupil's page."}
+                    </p>
+                  </div>
+                )}
               </div>
             );
           })}

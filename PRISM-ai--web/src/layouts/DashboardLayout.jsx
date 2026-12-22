@@ -146,6 +146,21 @@ export default function DashboardLayout() {
   const showYearDropdown =
     location.pathname !== '/dashboard/admin' && location.pathname !== '/dashboard/camera';
 
+  // The same Year choices the top bar offers, shared through YearContext so
+  // a page's own Year select (the Dashboard attendance card) can never offer
+  // a year the top bar does not, and uses the top bar's labels.
+  const yearChoices = isTeacher
+    ? teacherYears.map(yn => ({
+      value: yn,
+      label: `Year ${yn} (${teacherClassSections.filter(s => s.year_num === yn).map(s => s.name).join(', ')})`,
+    }))
+    : years.map(y => ({ value: y.year_num, label: y.label || `Year ${y.year_num}` }));
+  const allYearsLabel = isTeacher ? `All My Classes (${teacherClassSections.length})` : 'All Years';
+  // False where the top bar shows no select: a teacher with one assigned
+  // class (a badge) or none yet, and while a teacher's class list loads.
+  const yearChoicesShown = showYearDropdown
+    && (isTeacher ? (!sectionsLoading && teacherClassSections.length > 1) : true);
+
   return (
     <div className="dashboard-layout">
       {sidebarOpen && <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />}
@@ -311,7 +326,7 @@ export default function DashboardLayout() {
         </header>
 
         <main className="dashboard-content">
-          <YearContext.Provider value={{ selectedYear, setSelectedYear }}>
+          <YearContext.Provider value={{ selectedYear, setSelectedYear, yearChoices, allYearsLabel, yearChoicesShown }}>
             <ScopeContext.Provider value={{ scope, setScope }}>
               <Outlet />
             </ScopeContext.Provider>

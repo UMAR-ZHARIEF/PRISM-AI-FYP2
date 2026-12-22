@@ -579,11 +579,12 @@
 }
 
 /* ============================================================
-   ADMIN-ONLY: Edit attendance affordance + modal
+   Edit attendance affordance + modal: all staff roles
    ============================================================ */
 
 /* "Edit today's record" pill button sits at the right end of the
-   attendance stats strip. Admin-only — non-admins don't render it. */
+   attendance stats strip. Every staff role renders it; RLS scopes
+   teachers to their own students. The modal below shares the gate. */
 .sprofile-att-edit-btn {
   margin-left: auto;
   display: inline-flex;

@@ -19,6 +19,7 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import { SkeletonTable } from '../components/Skeleton';
 import Pagination from '../components/Pagination';
 import EnrollmentCamera from '../components/EnrollmentCamera';
+import ClassroomEnrollment from '../components/ClassroomEnrollment';
 import './AdminPanel.css';
 
 const PER_PAGE = 8;
@@ -149,9 +150,10 @@ export default function AdminPanel() {
   const [enrollStudentId, setEnrollStudentId] = useState('');
   const [enrolling, setEnrolling] = useState(false);
   // Active browser-camera enrollment session (null when idle):
-  // { sessionId, studentName, requiredCaptures }. Set once
-  // POST /api/ai/enroll/session succeeds; the EnrollmentCamera
-  // component rendered in the card takes over from there.
+  // { sessionId, studentName, requiredCaptures, source?, cameraLabel? }.
+  // Set once POST /api/ai/enroll/session succeeds; source 'classroom'
+  // renders ClassroomEnrollment (the recognition camera), anything else
+  // renders EnrollmentCamera (the admin's browser camera).
   const [enrollSession, setEnrollSession] = useState(null);
   // Inline reason a session could not start (no consent, session
   // already active, GPU offline, helper down). Toasted and shown
@@ -160,6 +162,13 @@ export default function AdminPanel() {
   // Lets the per-card "Register Face" buttons scroll the operator up to the
   // enrollment card after preselecting the student in its picker.
   const enrollCardRef = useRef(null);
+  // E5: pupil picker state for the "Enroll a new face" card. Search text,
+  // year, class and status narrow the clickable pupil list; the per-card
+  // Register Face buttons clear them so the row they pick stays visible.
+  const [enrollSearch, setEnrollSearch] = useState('');
+  const [enrollYearFilter, setEnrollYearFilter] = useState('all');
+  const [enrollClassFilter, setEnrollClassFilter] = useState('all');
+  const [enrollStatusFilter, setEnrollStatusFilter] = useState('all');
 
   // Real face-enrollment status: Set of lowercased names from
   // ai-service/edge/enrolled_students.json (served by GET /api/ai/enrolled).
@@ -791,6 +800,65 @@ export default function AdminPanel() {
     [classSections],
   );
 
+  // E5: pupil picker derived state. Class options are the class names found
+  // in the pupil data for the chosen year (all years when no year is set);
+  // the list applies the four filters and sorts by year, class, name.
+  const enrollClassOptions = useMemo(() => {
+    const pool = enrollYearFilter === 'all'
+      ? studentList
+      : studentList.filter(s => s.year_num === Number(enrollYearFilter));
+    return [...new Set(pool.map(s => s.class_section?.name).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b));
+  }, [enrollYearFilter, studentList]);
+
+  const enrollPickerStudents = useMemo(() => {
+    const q = enrollSearch.trim().toLowerCase();
+    return studentList
+      .filter(s => {
+        if (q) {
+          const name = (s.full_name || '').toLowerCase();
+          const number = String(s.student_number || '').toLowerCase();
+          if (!name.includes(q) && !number.includes(q)) return false;
+        }
+        if (enrollYearFilter !== 'all' && s.year_num !== Number(enrollYearFilter)) return false;
+        if (enrollClassFilter !== 'all' && s.class_section?.name !== enrollClassFilter) return false;
+        const consent = consentMap[s.id] || 'pending';
+        if (enrollStatusFilter === 'granted' && consent !== 'granted') return false;
+        if (enrollStatusFilter === 'pending' && consent !== 'pending') return false;
+        if (enrollStatusFilter === 'refused' && consent !== 'refused') return false;
+        if (enrollStatusFilter === 'registered' && !faceStatus[s.id]) return false;
+        if (enrollStatusFilter === 'not_registered' && faceStatus[s.id]) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if ((a.year_num ?? 0) !== (b.year_num ?? 0)) return (a.year_num ?? 0) - (b.year_num ?? 0);
+        const classA = a.class_section?.name || '';
+        const classB = b.class_section?.name || '';
+        if (classA !== classB) return classA.localeCompare(classB);
+        return (a.full_name || '').localeCompare(b.full_name || '');
+      });
+  }, [enrollSearch, enrollYearFilter, enrollClassFilter, enrollStatusFilter, studentList, consentMap, faceStatus]);
+
+  // E5: the picked pupil, shown next to the Start buttons as
+  // "Name (Year n Class)" or "No pupil picked".
+  const pickedEnrollStudent = studentList.find(s => s.id === enrollStudentId) || null;
+  const pickedEnrollLabel = pickedEnrollStudent
+    ? `${pickedEnrollStudent.full_name} (Year ${pickedEnrollStudent.year_num}${pickedEnrollStudent.class_section?.name ? ` ${pickedEnrollStudent.class_section.name}` : ''})`
+    : 'No pupil picked';
+
+  // E5: a class picked under one year may not exist under another; the year
+  // select falls back to All classes so it never shows a dead option.
+  const handleEnrollYearChange = (value) => {
+    setEnrollYearFilter(value);
+    if (enrollClassFilter === 'all') return;
+    const pool = value === 'all'
+      ? studentList
+      : studentList.filter(s => s.year_num === Number(value));
+    if (!pool.some(s => s.class_section?.name === enrollClassFilter)) {
+      setEnrollClassFilter('all');
+    }
+  };
+
   const handleRegisterFace = (student) => {
     const status = consentStatusFor(student.id);
     if (status === 'pending') {
@@ -814,8 +882,13 @@ export default function AdminPanel() {
       return;
     }
     // The capture itself runs through the enrollment card's flow — preselect
-    // the student there and bring the operator to it.
+    // the student there and bring the operator to it. The picker filters are
+    // cleared too so the picked row is visible (and highlighted) in the list.
     setEnrollStudentId(student.id);
+    setEnrollSearch('');
+    setEnrollYearFilter('all');
+    setEnrollClassFilter('all');
+    setEnrollStatusFilter('all');
     enrollCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     toast(`${student.full_name} selected — click Start Enrollment when ready.`, 'info');
   };
@@ -994,6 +1067,60 @@ export default function AdminPanel() {
       setEnrolling(false);
     } catch (err) {
       console.error('enroll session failed', err);
+      const msg = 'Could not reach the server. Is the API running?';
+      toast(msg, 'error');
+      setEnrollNotice(msg);
+      setEnrolling(false);
+    }
+  };
+
+  // Start a classroom-camera enrollment session for the selected student:
+  // the server pauses the recognition camera, a Python capture helper reads
+  // the same CAMERA_INDEX source and feeds the enrollment helper, and the
+  // ClassroomEnrollment component shows the live preview and pose prompts.
+  // Same gates as the browser enrollment (picked pupil, granted consent,
+  // admin token); error toasts repeat the server's words, including the
+  // 409 "already active" one.
+  const handleStartClassroomEnrollment = async () => {
+    if (!enrollStudentId) {
+      toast('Pick a student first.', 'error');
+      return;
+    }
+    if (consentStatusFor(enrollStudentId) !== 'granted') {
+      toast('This student\u2019s parent has not granted biometric consent.', 'error');
+      return;
+    }
+    if (!session?.access_token) {
+      toast('You must be signed in as an admin to do that.', 'error');
+      return;
+    }
+    const target = studentList.find(s => s.id === enrollStudentId);
+    setEnrolling(true);
+    setEnrollNotice(null);
+    try {
+      const res = await fetch(aiUrl('/api/ai/enroll/session'), {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({ student_id: enrollStudentId, source: 'classroom' }),
+      });
+      if (!res.ok) {
+        const msg = await enrollErrorMessage(res);
+        toast(msg, 'error', 5000);
+        setEnrollNotice(msg);
+        setEnrolling(false);
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      setEnrollSession({
+        sessionId: body.session_id,
+        studentName: body.student_name || target?.full_name || 'student',
+        requiredCaptures: body.required_captures || 5,
+        source: body.source || 'classroom',
+        cameraLabel: body.camera_label || null,
+      });
+      setEnrolling(false);
+    } catch (err) {
+      console.error('classroom enroll session failed', err);
       const msg = 'Could not reach the server. Is the API running?';
       toast(msg, 'error');
       setEnrollNotice(msg);
@@ -1839,35 +1966,124 @@ export default function AdminPanel() {
                     </div>
                   </div>
                   <p className="face-enroll-blurb">
-                    Pick a student, then click <strong>Start Enrollment</strong>.
-                    Your browser opens the camera and captures five frames.
-                    Keep the student facing the camera and still until the
-                    captures finish.
+                    Pick a student, then click <strong>Start Enrollment</strong>{' '}
+                    (this device's browser camera) or <strong>Enroll from classroom
+                    camera</strong> (the camera the recognition uses). Follow the
+                    on-screen prompts until the captures finish.
                   </p>
+                  <div className="face-enroll-picker">
+                    <div className="face-enroll-field">
+                      <label className="face-enroll-label" htmlFor="face-enroll-search">Search pupils</label>
+                      <input
+                        id="face-enroll-search"
+                        className="face-enroll-search-input"
+                        type="text"
+                        placeholder="Name or student number"
+                        value={enrollSearch}
+                        onChange={e => setEnrollSearch(e.target.value)}
+                        disabled={enrolling || Boolean(enrollSession)}
+                      />
+                    </div>
+                    <div className="face-enroll-filters">
+                      <div className="face-enroll-field">
+                        <label className="face-enroll-label" htmlFor="face-enroll-year">Year</label>
+                        <select
+                          id="face-enroll-year"
+                          className="face-enroll-select"
+                          value={enrollYearFilter}
+                          onChange={e => handleEnrollYearChange(e.target.value)}
+                          disabled={enrolling || Boolean(enrollSession)}
+                        >
+                          <option value="all">All years</option>
+                          {years.map(y => (
+                            <option key={y.year_num} value={y.year_num}>Year {y.year_num}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="face-enroll-field">
+                        <label className="face-enroll-label" htmlFor="face-enroll-class">Class</label>
+                        <select
+                          id="face-enroll-class"
+                          className="face-enroll-select"
+                          value={enrollClassFilter}
+                          onChange={e => setEnrollClassFilter(e.target.value)}
+                          disabled={enrolling || Boolean(enrollSession)}
+                        >
+                          <option value="all">All classes</option>
+                          {enrollClassOptions.map(name => (
+                            <option key={name} value={name}>{name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="face-enroll-field">
+                        <label className="face-enroll-label" htmlFor="face-enroll-status">Status</label>
+                        <select
+                          id="face-enroll-status"
+                          className="face-enroll-select"
+                          value={enrollStatusFilter}
+                          onChange={e => setEnrollStatusFilter(e.target.value)}
+                          disabled={enrolling || Boolean(enrollSession)}
+                        >
+                          <option value="all">All statuses</option>
+                          <option value="granted">Consent OK</option>
+                          <option value="pending">Awaiting consent</option>
+                          <option value="refused">Refused</option>
+                          <option value="registered">Registered</option>
+                          <option value="not_registered">Not registered</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="face-enroll-list">
+                      {enrollPickerStudents.length === 0 ? (
+                        <div className="face-enroll-empty">No pupils match.</div>
+                      ) : (
+                        enrollPickerStudents.map(s => {
+                          const consent = consentMap[s.id] || 'pending';
+                          const consentBadge = consent === 'granted'
+                            ? { cls: 'badge-consent-yes', label: 'Consent OK' }
+                            : consent === 'refused'
+                              ? { cls: 'badge-consent-no', label: 'Parent refused' }
+                              : { cls: 'badge-consent-pending', label: 'Awaiting consent' };
+                          const yearClass = s.class_section?.name
+                            ? `Year ${s.year_num} ${s.class_section.name}`
+                            : `Year ${s.year_num}`;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              className={`face-enroll-option${s.id === enrollStudentId ? ' active' : ''}`}
+                              onClick={() => setEnrollStudentId(s.id)}
+                              disabled={enrolling || Boolean(enrollSession)}
+                            >
+                              <span className="face-enroll-option-name">{s.full_name}</span>
+                              <span className="face-enroll-option-class accent">{yearClass}</span>
+                              <span className={`badge ${consentBadge.cls}`}>{consentBadge.label}</span>
+                              <span className={`face-enroll-option-reg mono ${faceStatus[s.id] ? 'reg-yes' : 'reg-no'}`}>
+                                {faceStatus[s.id] ? 'Registered' : 'Not registered'}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
                   <div className="face-enroll-row">
-                    <select
-                      className="face-enroll-select"
-                      value={enrollStudentId}
-                      onChange={e => setEnrollStudentId(e.target.value)}
-                      disabled={enrolling || Boolean(enrollSession)}
-                    >
-                      <option value="">— Pick a student —</option>
-                      {studentList
-                        .slice()
-                        .sort((a, b) => (a.full_name || '').localeCompare(b.full_name || ''))
-                        .filter(s => consentStatusFor(s.id) === 'granted')
-                        .map(s => (
-                          <option key={s.id} value={s.id}>
-                            {s.full_name} (Year {s.year_num} &middot; {s.class_section?.name || '—'})
-                          </option>
-                        ))}
-                    </select>
+                    <span className={`face-enroll-picked${pickedEnrollStudent ? '' : ' is-empty'}`}>
+                      {pickedEnrollLabel}
+                    </span>
                     <button
                       className="btn btn-green"
                       onClick={handleStartEnrollment}
-                      disabled={enrolling || !enrollStudentId || Boolean(enrollSession)}
+                      disabled={enrolling || !enrollStudentId || Boolean(enrollSession) || consentStatusFor(enrollStudentId) !== 'granted'}
                     >
                       <Camera size={16} /> {enrolling ? 'Starting…' : 'Start Enrollment'}
+                    </button>
+                    <button
+                      className="btn btn-outline"
+                      onClick={handleStartClassroomEnrollment}
+                      disabled={enrolling || !enrollStudentId || Boolean(enrollSession) || consentStatusFor(enrollStudentId) !== 'granted'}
+                    >
+                      <ScanFace size={16} /> Enroll from classroom camera
                     </button>
                   </div>
                   {enrollNotice && !enrollSession && (
@@ -1875,7 +2091,16 @@ export default function AdminPanel() {
                       <ScanFace size={18} /> {enrollNotice}
                     </div>
                   )}
-                  {enrollSession && (
+                  {enrollSession && (enrollSession.source === 'classroom' ? (
+                    <ClassroomEnrollment
+                      sessionId={enrollSession.sessionId}
+                      studentName={enrollSession.studentName}
+                      requiredCaptures={enrollSession.requiredCaptures}
+                      cameraLabel={enrollSession.cameraLabel}
+                      onSuccess={handleEnrollSuccess}
+                      onCancel={handleEnrollCancel}
+                    />
+                  ) : (
                     <EnrollmentCamera
                       sessionId={enrollSession.sessionId}
                       studentName={enrollSession.studentName}
@@ -1883,7 +2108,7 @@ export default function AdminPanel() {
                       onSuccess={handleEnrollSuccess}
                       onCancel={handleEnrollCancel}
                     />
-                  )}
+                  ))}
                 </div>
               )}
 

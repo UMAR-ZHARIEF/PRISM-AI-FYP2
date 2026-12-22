@@ -4,11 +4,21 @@ import { useAuth } from '../contexts/AuthContext';
 import { aiUrl, STREAM_URL } from '../lib/api';
 import './Camera.css';
 import { cameraStreamReducer, initialStreamState, STREAM_STARTUP_TIMEOUT_MS, STREAM_RETRY_DELAY_MS } from './cameraStreamState';
+import { buildCameraPickerOptions, CURRENT_CAMERA_VALUE } from './cameraPickerOptions';
+import LiveStream from '../components/LiveStream';
 
-// Live Camera page — Express (port 3001) supervises the Python face-recognition
+// Live Camera page: Express (port 3001) supervises the Python face-recognition
 // process. Python owns the webcam exclusively and serves an MJPEG stream on
-// port 5174; Vite proxies /stream → :5174 so the <img> below renders the
-// annotated feed straight from Python. No browser-side getUserMedia.
+// port 5174; Vite proxies /stream → :5174 and the LiveStream component draws
+// the annotated feed itself onto a canvas (the browser's <img> delayed the
+// stream by about half a second and leaked one stream socket per mount).
+// No browser-side getUserMedia.
+
+// After a Start click the page polls /api/ai/process every 500 ms for up to
+// 15 s (opening the camera takes seconds), then falls back to the normal
+// 5 s poll.
+const STARTUP_FAST_POLL_MS = 500;
+const STARTUP_FAST_POLL_WINDOW_MS = 15000;
 export default function Camera() {
   // AI bridge state — mirrors Dashboard.jsx's /api/health poller.
   const [ai, setAi] = useState({ status: 'offline', tracked: 0, lastUpdate: null });
@@ -18,9 +28,12 @@ export default function Camera() {
   // Process-management state for the Python child that Express supervises.
   // `running` = Express has a live child PID; distinct from `ai.status`
   // which only flips to 'online' once Python actually POSTs detections.
-  const [proc, setProc] = useState({ available: null, running: false, streamReady: false, pid: null, startedAt: null, lastError: null });
+  const [proc, setProc] = useState({ available: null, running: false, streamReady: false, standby: false, pid: null, startedAt: null, lastError: null });
   const [procBusy, setProcBusy] = useState(false); // true during start/stop in-flight
   const [procError, setProcError] = useState('');
+  // Timestamp of the most recent Start click (0 = none): it drives the 500 ms
+  // status poll and the "Opening the camera..." sentence for 15 s.
+  const [startupDeadline, setStartupDeadline] = useState(0);
 
   const [stream, dispatchStream] = useReducer(cameraStreamReducer, initialStreamState);
   const procRequestRef = useRef(0);
@@ -34,6 +47,20 @@ export default function Camera() {
   // (GET /api/camera-ticket). Without a key (no secret configured, local
   // development) the plain stream address is used.
   const [streamSrc, setStreamSrc] = useState(null);
+
+  // --- Camera picker (the camera is chosen on this page, not in a file) -----
+  // GET /api/camera: masked current value, the connected camera list, and
+  // whether the signed-in actor may edit (teachers only; the page itself is
+  // teacher-only). cameraPick holds the select's value: the camera really in
+  // use (a listed camera's number as text, or 'current' when the back end
+  // line holds anything else, such as a stream address), or 'custom' for the
+  // typed stream address in cameraCustom.
+  const [cameraInfo, setCameraInfo] = useState(null);
+  const [cameraPick, setCameraPick] = useState('');
+  const [cameraCustom, setCameraCustom] = useState('');
+  const [cameraBusy, setCameraBusy] = useState(false);
+  const [cameraMsg, setCameraMsg] = useState('');
+  const [cameraErr, setCameraErr] = useState('');
 
   // --- AI status + detections polling --------------------------------------
   // GET /api/health stays public, but /api/attendance and /api/ai/process are
@@ -73,12 +100,30 @@ export default function Camera() {
       if (!r.ok) throw new Error(`AI status unavailable (${r.status})`);
       const d = await r.json();
       if (requestId !== procRequestRef.current) return;
-      setProc({ available: true, running: !!d.running, streamReady: d.running === true && d.streamReady === true, pid: d.pid ?? null, startedAt: d.startedAt ?? null, lastError: d.lastError ?? null });
+      setProc({ available: true, running: !!d.running, streamReady: d.running === true && d.streamReady === true, standby: d.standby === true, pid: d.pid ?? null, startedAt: d.startedAt ?? null, lastError: d.lastError ?? null });
     } catch {
       if (requestId !== procRequestRef.current) return;
       // Fail closed: never retain a stale running/ready snapshot after a
       // backend outage or auth failure, which would keep requesting /stream.
-      setProc({ available: false, running: false, streamReady: false, pid: null, startedAt: null, lastError: 'Cannot check the AI service. Check the backend connection and your sign-in session, then retry.' });
+      setProc({ available: false, running: false, streamReady: false, standby: false, pid: null, startedAt: null, lastError: 'Cannot check the AI service. Check the backend connection and your sign-in session, then retry.' });
+    }
+  }, [authHeaders]);
+
+  // Read the camera choice (current label + connected list + canEdit). The
+  // back end caches the connected list for 10 s, so a 10 s poll stays cheap.
+  const fetchCamera = useCallback(async () => {
+    try {
+      const r = await fetch(aiUrl('/api/camera'), { headers: authHeaders(), signal: AbortSignal.timeout(4000) });
+      if (!r.ok) return;
+      const d = await r.json();
+      setCameraInfo({
+        current: d?.current ?? 'Not set',
+        index: typeof d?.index === 'number' ? d.index : null,
+        connected: Array.isArray(d?.connected) ? d.connected : [],
+        canEdit: d?.canEdit === true,
+      });
+    } catch {
+      // Backend offline: keep whatever the page already shows.
     }
   }, [authHeaders]);
 
@@ -86,11 +131,38 @@ export default function Camera() {
     fetchAi();
     fetchDetections();
     fetchProc();
+    fetchCamera();
     const a = setInterval(fetchAi, 5000);
     const b = setInterval(fetchDetections, 5000);
     const c = setInterval(fetchProc, 5000);
-    return () => { clearInterval(a); clearInterval(b); clearInterval(c); invalidateProcRequest(); };
-  }, [fetchAi, fetchDetections, fetchProc, invalidateProcRequest]);
+    const d = setInterval(fetchCamera, 10000);
+    return () => { clearInterval(a); clearInterval(b); clearInterval(c); clearInterval(d); invalidateProcRequest(); };
+  }, [fetchAi, fetchDetections, fetchProc, fetchCamera, invalidateProcRequest]);
+
+  // After a Start click: poll the process status every 500 ms until the
+  // camera is running or 15 s passed, then fall back to the normal 5 s poll
+  // (the camera open itself takes seconds; the page must not sit through
+  // 5 s gaps while the user watches the box).
+  useEffect(() => {
+    if (!(startupDeadline > Date.now()) || proc.running) return undefined;
+    const fast = setInterval(fetchProc, STARTUP_FAST_POLL_MS);
+    const stop = setTimeout(() => setStartupDeadline(0), Math.max(0, startupDeadline - Date.now()));
+    return () => { clearInterval(fast); clearTimeout(stop); };
+  }, [startupDeadline, proc.running, fetchProc]);
+
+  // Preselect the camera really in use, but only before the teacher touches
+  // the select: the cameraPick !== '' guard keeps a manual selection or a
+  // typed stream address across the 10 s polls. buildCameraPickerOptions
+  // chooses the listed camera's number, or the extra "Current camera" option
+  // when the line holds a stream address, so the select's value always
+  // matches a real option. Before, a stream address left cameraPick at ''
+  // and the browser fell back to showing the first listed camera as
+  // selected while the card showed the stream address (defect of 00:35 on
+  // 2026-12-22).
+  useEffect(() => {
+    if (!cameraInfo || cameraPick !== '') return;
+    setCameraPick(buildCameraPickerOptions(cameraInfo).selected);
+  }, [cameraInfo, cameraPick]);
 
   useEffect(() => {
     dispatchStream({ type: 'reset', sessionKey: processKey });
@@ -106,6 +178,14 @@ export default function Camera() {
   useEffect(() => {
     if (!proc.streamReady) dispatchStream({ type: 'disconnected', sessionKey: processKey });
   }, [processKey, proc.streamReady]);
+
+  // The error box clears itself once the supervised child is running again:
+  // an old refusal sentence must not sit under an "AI Online" pill (walk
+  // 2026-12-21: the enrolment refusal stayed visible after the camera
+  // program came back by itself).
+  useEffect(() => {
+    if (proc.running) setProcError('');
+  }, [proc.running]);
 
   useEffect(() => {
     if (!proc.running || streamState !== 'retry') return undefined;
@@ -157,11 +237,66 @@ export default function Camera() {
     }
   }, [session, fetchProc, fetchAi]);
 
-  const startAi = useCallback(() => callAiAction('start'), [callAiAction]);
-  const stopAi  = useCallback(() => callAiAction('stop'),  [callAiAction]);
+  const startAi = useCallback(() => {
+    setStartupDeadline(Date.now() + STARTUP_FAST_POLL_WINDOW_MS);
+    return callAiAction('start');
+  }, [callAiAction]);
+  const stopAi = useCallback(() => {
+    // A Stop during the 15 s opening window ends the opening state at once:
+    // clearing the deadline stops the fast poll and the overlay sentence.
+    setStartupDeadline(0);
+    return callAiAction('stop');
+  }, [callAiAction]);
+
+  // Save the camera choice (teachers only): PUT /api/camera carries the selected
+  // camera number or the typed stream address. On success the server's masked
+  // label is shown with the next step; on failure its error sentence is shown.
+  const saveCamera = useCallback(async () => {
+    setCameraMsg('');
+    setCameraErr('');
+    if (cameraPick === CURRENT_CAMERA_VALUE) {
+      // The current camera's real value never reaches the browser (the back
+      // end masks it), so there is nothing safe to send back: saving must
+      // change nothing, and it says so instead of making a request.
+      setCameraMsg('Camera unchanged: the current camera stays in use.');
+      return;
+    }
+    const token = session?.access_token;
+    if (!token) {
+      setCameraErr('You must be signed in as a teacher to change the camera.');
+      return;
+    }
+    setCameraBusy(true);
+    try {
+      const r = await fetch(aiUrl('/api/camera'), {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ value: cameraPick === 'custom' ? cameraCustom : cameraPick }),
+      });
+      let body = null;
+      try { body = await r.json(); } catch { /* non-JSON */ }
+      if (r.ok && body?.current) {
+        setCameraMsg(`Camera saved: ${body.current}. Press Start AI.`);
+        await fetchCamera();
+      } else {
+        setCameraErr(body?.error || `Request failed (${r.status})`);
+      }
+    } catch (e) {
+      setCameraErr(e?.message || 'Could not save the camera.');
+    } finally {
+      setCameraBusy(false);
+    }
+  }, [session, cameraPick, cameraCustom, fetchCamera]);
 
   // --- Helpers -------------------------------------------------------------
   const aiOnline = proc.available === true && proc.running && ai.status === 'online';
+  // Right after a Start click the server reports the standby program with its
+  // camera still closed: say "Opening the camera..." instead of the wrong
+  // "AI service is not running" (walk 2026-12-21 review finding 3).
+  const openingCamera = !proc.running && proc.standby === true && startupDeadline > Date.now();
   // What to show in the error box: an immediate start/stop failure wins;
   // otherwise the server-side reason the last AI run died (e.g. the GPU
   // gate's "Incompatible hardware — GPU required"). Only shown while the
@@ -186,10 +321,10 @@ export default function Camera() {
     .map(w => w[0]?.toUpperCase())
     .join('') || '?';
 
-  // Used to force-remount the <img> on each AI start/stop cycle so the MJPEG
+  // Used to force-remount the stream on each AI start/stop cycle so the MJPEG
   // connection is freshly negotiated (otherwise a stale cached response can
-  // linger after Python restarts). retryAttempt is mixed in so each retry
-  // also remounts.
+  // linger after the camera program restarts). The attempt count and the
+  // retry epoch are mixed in so each retry also remounts.
   const streamKey = `${processKey}-r${currentStream.attempt}-${currentStream.retryEpoch}`;
 
   // Ask the laptop back end for a fresh pass-key each time the picture is (re)mounted:
@@ -254,14 +389,15 @@ export default function Camera() {
 
           <div className={`live-cam-video-frame is-${proc.running ? streamState : 'idle'}`}>
             {/* PID alone is insufficient: the backend must first confirm the
-                MJPEG server is producing bytes. Never probe via a broken img. */}
+                MJPEG server is producing bytes. The canvas reports live only
+                once a picture was really drawn (onLive, data-live marker). */}
             {proc.running && proc.streamReady && stream.sessionKey === processKey && (streamState === 'connecting' || streamState === 'live') && (
-              <img
+              <LiveStream
                 key={streamKey}
                 src={streamSrc}
                 alt="Live PRISM-AI annotated face-recognition feed"
                 className="live-cam-video"
-                onLoad={handleStreamLoad}
+                onLive={handleStreamLoad}
                 onError={handleStreamError}
               />
             )}
@@ -269,7 +405,7 @@ export default function Camera() {
             {!proc.running && (
               <div className="live-cam-overlay">
                 <VideoOff size={56} />
-                <p>{proc.available === false ? 'AI status unavailable' : proc.available === null ? 'Checking AI service…' : 'AI service is not running'}</p>
+                <p>{proc.available === false ? 'AI status unavailable' : proc.available === null ? 'Checking AI service…' : openingCamera ? 'Opening the camera...' : 'AI service is not running'}</p>
                 <small>{proc.available === false ? 'Check that the backend is running and you are signed in. No camera connection will be attempted.' : proc.available === null ? 'Waiting for the backend status check.' : <>Click <strong>Start AI</strong> when you are ready to use recognition. Manual attendance works without it.</>}</small>
                 {proc.available === false && <button className="btn btn-outline" onClick={fetchProc}>Retry status check</button>}
               </div>
@@ -302,6 +438,68 @@ export default function Camera() {
           <p className="live-cam-caption">
             Live feed from PRISM-AI face recognition · annotated with detected students.
           </p>
+        </div>
+
+        {/* === Camera picker (choose the camera on this page) ============== */}
+        <div className="live-cam-side">
+        <div className="card live-cam-camera-card reveal reveal-2">
+          <span className="tape tl" />
+          <span className="tape tr" />
+          <div className="card-header">
+            <h2>Camera</h2>
+          </div>
+
+          <p className="live-cam-camera-current-row">
+            <span className="live-cam-camera-key">Camera in use:</span>
+            <span className="live-cam-camera-current">{cameraInfo ? cameraInfo.current : 'Checking…'}</span>
+          </p>
+
+          {cameraInfo?.canEdit ? (
+            <div className="live-cam-camera-picker">
+              <select
+                id="live-cam-camera-select"
+                className="live-cam-camera-select"
+                aria-label="Connected cameras"
+                value={cameraPick}
+                onChange={(e) => setCameraPick(e.target.value)}
+              >
+                {cameraInfo.connected.length === 0 && (
+                  <option value="" disabled>No connected camera found; type a stream address instead</option>
+                )}
+                {buildCameraPickerOptions(cameraInfo).options.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+              {cameraPick === 'custom' && (
+                <input
+                  type="text"
+                  className="live-cam-camera-input"
+                  placeholder="rtsp://user:password@192.168.1.100:554/stream"
+                  value={cameraCustom}
+                  onChange={(e) => setCameraCustom(e.target.value)}
+                />
+              )}
+              <button
+                type="button"
+                className="btn btn-primary live-cam-camera-save"
+                onClick={saveCamera}
+                disabled={cameraBusy}
+              >
+                {cameraBusy ? <Loader2 size={16} className="live-cam-spin" /> : null}
+                {cameraBusy ? 'Saving…' : 'Save camera'}
+              </button>
+            </div>
+          ) : null}
+
+          {cameraMsg && (
+            <div className="live-cam-camera-msg" role="status">{cameraMsg}</div>
+          )}
+          {cameraErr && (
+            <div className="live-cam-camera-err" role="alert">
+              <AlertTriangle size={16} />
+              <span>{cameraErr}</span>
+            </div>
+          )}
         </div>
 
         {/* === AI status side panel ======================================= */}
@@ -372,6 +570,7 @@ export default function Camera() {
             </div>
           )}
 
+        </div>
         </div>
       </div>
 

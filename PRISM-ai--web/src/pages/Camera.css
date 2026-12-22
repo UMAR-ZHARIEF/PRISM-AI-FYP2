@@ -250,6 +250,104 @@
   margin-top: 2px;
 }
 
+/* ----------- Camera picker card (choose the camera on the screen) ----------- */
+/* The side column holds the Camera card above the AI status card: one flex
+   column so the picker sits directly above Start AI at every card height. */
+.live-cam-side {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  min-width: 0;
+}
+.live-cam-camera-card {
+  position: relative;
+}
+.live-cam-camera-card .card-header { margin-bottom: 14px; }
+
+.live-cam-camera-current-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding-bottom: 14px;
+  border-bottom: 2px dotted rgba(31, 26, 18, 0.22);
+}
+.live-cam-camera-key {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+/* A stream address can be long: break it anywhere instead of overflowing. */
+.live-cam-camera-current {
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.live-cam-camera-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+/* Form controls follow index.css's form-group pattern. */
+.live-cam-camera-select,
+.live-cam-camera-input {
+  width: 100%;
+  padding: 12px 16px;
+  border: 2px solid var(--ink);
+  background: var(--paper-light);
+  font-family: var(--body);
+  font-size: 17px;
+  color: var(--ink);
+}
+.live-cam-camera-select:focus,
+.live-cam-camera-input:focus { background: var(--yellow); }
+.live-cam-camera-save {
+  align-self: flex-start;
+}
+.live-cam-camera-msg {
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: var(--paper);
+  border-left: 4px solid var(--green);
+  clip-path: var(--cut-3);
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.live-cam-camera-err {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: rgba(216, 60, 60, 0.08);
+  border-left: 4px solid var(--red);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 14px;
+  line-height: 1.45;
+  clip-path: var(--cut-3);
+}
+.live-cam-camera-err svg {
+  flex-shrink: 0;
+  color: var(--red);
+  margin-top: 2px;
+}
+.live-cam-camera-hint {
+  margin-top: 14px;
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 19px;
+  color: var(--ink-soft);
+}
+
 /* Reuse-style spinner — pairs with the lucide Loader2 icon */
 @keyframes live-cam-spin {
   to { transform: rotate(360deg); }
@@ -439,6 +537,27 @@
     gap: 14px;
   }
   .live-cam-page .page-header h1 { font-size: 40px; }
+
+  /* The Webcam Preview placeholder (idle, connecting, error) must fit its
+     card at phone width. An absolute overlay centered in a 16/9 box clipped
+     its headline over the dashed box's top edge (measured at 390px), and a
+     fixed min-height forced the 16/9 box to 640px wide, pushing the page
+     wider than the phone. So in the three non-live states the frame drops
+     aspect-ratio and the overlay joins the flow (static, the page's own
+     20px phone padding) so the dashed box grows with the icon, the headline,
+     the two lines of small print and the Retry button. The live video frame
+     (stream running, canvas only) keeps 16/9 on every width. */
+  .live-cam-video-frame.is-idle,
+  .live-cam-video-frame.is-connecting,
+  .live-cam-video-frame.is-error {
+    aspect-ratio: auto;
+  }
+  .live-cam-video-frame.is-idle .live-cam-overlay,
+  .live-cam-video-frame.is-connecting .live-cam-overlay,
+  .live-cam-video-frame.is-error .live-cam-overlay {
+    position: static;
+    padding: 20px;
+  }
 }
 
 /* Very narrow phones: the 720px areas layout still needs ~434px of viewport

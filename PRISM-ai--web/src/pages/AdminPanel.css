@@ -1619,3 +1619,143 @@
   width: 100%;
   box-sizing: border-box;
 }
+
+/* E5: pupil picker for the enrollment card (search box, year and class and
+   status selects, clickable pupil list, picked pupil label). */
+.face-enroll-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.face-enroll-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.face-enroll-label {
+  font-family: var(--body);
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.face-enroll-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--body);
+  font-size: 15px;
+  padding: 10px 14px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  color: var(--ink);
+}
+.face-enroll-search-input:focus {
+  background: var(--yellow);
+  outline: none;
+}
+.face-enroll-search-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.face-enroll-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+/* The three fields share the row. The sizing sits on the FIELD: a flex
+   basis on the select itself would be its height (the field is a column),
+   which made the three boxes about 150 px tall. */
+.face-enroll-filters .face-enroll-field {
+  flex: 1 1 150px;
+}
+.face-enroll-filters .face-enroll-select {
+  flex: 0 0 auto;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.face-enroll-list {
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+}
+.face-enroll-option {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  padding: 10px 12px;
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink);
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--paper-deep);
+  cursor: pointer;
+}
+.face-enroll-option:last-child {
+  border-bottom: none;
+}
+.face-enroll-option:hover:not(:disabled) {
+  background: var(--paper-deep);
+}
+.face-enroll-option.active {
+  background: var(--yellow);
+}
+.face-enroll-option:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.face-enroll-option-name {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.face-enroll-option-class {
+  font-size: 17px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.face-enroll-option-reg {
+  font-size: 12px;
+}
+.face-enroll-option-reg.reg-yes {
+  color: var(--green);
+}
+.face-enroll-option-reg.reg-no {
+  color: var(--ink-faint);
+}
+.face-enroll-empty {
+  padding: 14px 12px;
+  font-family: var(--body);
+  font-size: 14px;
+  color: var(--ink-faint);
+}
+.face-enroll-picked {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink);
+}
+.face-enroll-picked.is-empty {
+  color: var(--ink-faint);
+}
+/* E5: at phone width the search, selects, list and button row stack and
+   nothing overflows horizontally. */
+@media (max-width: 390px) {
+  .face-enroll-filters {
+    flex-direction: column;
+  }
+  .face-enroll-row {
+    align-items: stretch;
+  }
+  .face-enroll-picked {
+    flex: 1 1 100%;
+  }
+}

@@ -336,6 +336,17 @@
   flex-wrap: wrap;
 }
 .filter-select { max-width: 160px; }
+/* The card's Year select carries the top bar's own labels (for a teacher
+   "All My Classes (n)" and "Year n (class names)"), which are longer than
+   a class name: above phone width it is as wide as its longest choice, or
+   its text is cut. Below 770 px the phone rules keep it full width. */
+@media (min-width: 769px) {
+  .dashboard-table-card select[aria-label="Filter attendance by year"] {
+    width: auto;
+    min-width: 160px;
+    max-width: 280px;
+  }
+}
 .search-wrapper { position: relative; }
 .search-icon {
   position: absolute;
