@@ -275,8 +275,10 @@ COLORS = {
 }
 
 # Base font scale for the HUD banner and the per-face name and score lines.
-# Drawing code never uses it directly: draw_hud and draw_face_result pass it
-# to fit_text_scale, which shrinks the scale until the text fits the frame.
+# Only the banner shrinks to fit the picture: draw_hud passes HUD_SCALE to
+# fit_text_scale, which steps the scale down until the text fits the frame.
+# The per-face name and score lines never shrink: draw_face_result uses
+# HUD_SCALE directly at full size.
 HUD_SCALE = 1.56
 
 # ── Two-thread tuning knobs ───────────────────────────────────────────────────
@@ -1394,6 +1396,8 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event,
 def fit_text_scale(text, font, base_scale, thickness, max_width, floor=0.6):
     """Largest scale at or below base_scale whose text fits max_width.
 
+    Used for the top HUD banner only (draw_hud): the per-face name and
+    score lines draw at full HUD_SCALE and never shrink.
     Steps down from base_scale in 0.06 units, asking cv2.getTextSize for the
     rendered width at each step, and returns the first scale that fits.
     Never returns below floor, so text that cannot fit at any scale still
@@ -1433,16 +1437,13 @@ def draw_face_result(frame, entry):
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
     # Draw label background (name above the box, same pattern as before).
-    # The name may not run past the picture's right edge: its left inset is
-    # x1 + 5, so it has w - (x1 + 5) - 10 of room; shrink from HUD_SCALE.
+    # The name draws at full HUD_SCALE: only the top banner shrinks to fit.
     label = f"{name}" if name != UNKNOWN_LABEL else "Unknown"
-    label_scale = fit_text_scale(label, cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, 2,
-                                 w - (x1 + 5) - 10)
-    label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, label_scale, 2)[0]
+    label_size = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, 2)[0]
     cv2.rectangle(frame, (x1, y1 - label_size[1] - 10),
                   (x1 + label_size[0] + 10, y1), color, -1)
     cv2.putText(frame, label, (x1 + 5, y1 - 5),
-                cv2.FONT_HERSHEY_SIMPLEX, label_scale, (0, 0, 0), 2)
+                cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, (0, 0, 0), 2)
 
     # Similarity score below box, with the emotion label next to it
     below = f"Sim: {score:.2f} | Det: {det_score:.2f}"
@@ -1455,11 +1456,9 @@ def draw_face_result(frame, entry):
         below += " | Head turned"
     elif entry.get("emotion_unsure"):
         below += " | Unsure"
-    # Same right-edge rule for the score line: its left inset is x1.
-    below_scale = fit_text_scale(below, cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, 2,
-                                 w - x1 - 10)
+    # The score line draws at full HUD_SCALE too: only the banner shrinks.
     cv2.putText(frame, below, (x1, y2 + 52),
-                cv2.FONT_HERSHEY_SIMPLEX, below_scale, color, 2)
+                cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, color, 2)
 
 
 def draw_hud(frame, fps, face_count, recognized_count, engaged_count,

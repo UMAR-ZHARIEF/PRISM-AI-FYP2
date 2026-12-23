@@ -1,6 +1,7 @@
 """Unit tests for fit_text_scale() in face_recognition.py: the helper that
-shrinks the HUD banner and the per-face name and score lines until the text
-fits inside the camera picture (no cut-off text at the right edge).
+shrinks the top HUD banner until it fits inside the camera picture (no
+cut-off text at the right edge). The per-face name and score lines never
+shrink: they draw at full HUD_SCALE.
 
 cv2.getTextSize is mocked with a width that is linear in the scale, so the
 tests need no real fonts and no camera.
