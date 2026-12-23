@@ -360,6 +360,13 @@ let aiCameraError = null;
 // (cleared by cancelPendingAutoRestart beside the crash auto-restart timer).
 let aiCameraRetries = 0;
 let aiCameraRetryTimer = null;
+// The retry-cycle truth the page polls (defect D7, walk 2026-12-22): true
+// from the moment a retry is scheduled until the cycle really ends (the
+// camera opens, the retries are used up, or a stop/force-kill/start cancels
+// the pending retry). GET /api/ai/process reports it as cameraRetrying so
+// the Camera page keeps the opening state and its Stop button for the whole
+// cycle instead of flipping back to the idle sentence after 15 s.
+let aiCameraRetrying = false;
 // The camera program announces its own end with a "[CAMERA_ERROR] " line but
 // can linger on the process list for minutes (a thread stuck in the camera
 // driver, seen 2026-12-21). This timer ends its process tree when it has not
@@ -510,6 +517,12 @@ function cancelPendingAutoRestart() {
     aiCameraRetryTimer = null;
     console.log('[AI] Pending camera retry cancelled by explicit stop/force-kill/start');
   }
+  // The cycle truth ends with its timer's cancellation (defect D7): every
+  // caller of this function is an explicit stop/force-kill/start or a
+  // shutdown hook, and all of them end the retry cycle by intent. Cleared
+  // unconditionally so a stop during an already-fired retry (timer null)
+  // cannot leave a stale retrying truth behind.
+  aiCameraRetrying = false;
   if (aiCameraEndTimer) {
     clearTimeout(aiCameraEndTimer);
     aiCameraEndTimer = null;
@@ -559,12 +572,15 @@ async function scheduleCrashAutoRestart(exitCode) {
         aiCameraRetries += 1;
         aiLastError = `The camera gave no picture. Trying again by itself (try ${aiCameraRetries} of ${AI_CAMERA_RETRIES + 1})...`;
         console.log(`[AI] camera gave no picture: trying again by itself (try ${aiCameraRetries} of ${AI_CAMERA_RETRIES + 1})`);
+        aiCameraRetrying = true; // the retry cycle is running: /api/ai/process reports it (defect D7)
         aiCameraRetryTimer = setTimeout(() => {
           aiCameraRetryTimer = null; // fired: the handle would otherwise point at a dead timer
           // oweStart: when this retry has to SPAWN (the camera program left
           // after its camera error), the fresh standby child owes the camera
           // start the retry stands for; it is asked on the ready line.
-          startAiProcess(null, { oweStart: true })
+          // isCameraRetry: this start IS the retry's own, so startAiProcess
+          // puts the cycle truth back after its entry cancel clears it.
+          startAiProcess(null, { oweStart: true, isCameraRetry: true })
             .then(({ pid }) => {
               console.log(`[AI] camera retry succeeded: new camera program pid ${pid}`);
             })
@@ -583,6 +599,7 @@ async function scheduleCrashAutoRestart(exitCode) {
       // no sentence received, the stale trying-again sentence is cleared.
       console.log(`[AI] camera error, no auto-restart: ${aiCameraError || 'no camera error text was received'}`);
       aiLastError = aiCameraError;
+      aiCameraRetrying = false; // the cycle is over: the page may show the idle truth again (defect D7)
       return;
     }
     if (aiIntentionalStop) {
@@ -3713,6 +3730,10 @@ app.get('/api/ai/process', requireStaff, async (req, res) => {
     lastExitCode: aiLastExitCode,
     lastExitAt: aiLastExitAt,
     lastError: aiLastError,
+    // The camera retry cycle truth (defect D7): true from a scheduled retry
+    // until the cycle ends (camera open, retries used up, or a stop/start
+    // cancels it), so the Camera page keeps the opening state while we retry.
+    cameraRetrying: aiCameraRetrying,
     // True while the camera from a just-ended camera program is still
     // releasing (the release watch is polling the real process list): the
     // Camera page shows the true sentence instead of a start that would hang.
@@ -3882,6 +3903,14 @@ async function startAiProcess(req, opts = {}) {
   // auto-restart: this ask is newer than the still-armed timer (a user
   // Start cancels the retry exactly like a user Stop does).
   cancelPendingAutoRestart();
+  // Defect D7 (2026-12-22): a retry's own start must not end the retry cycle
+  // it serves. The cancel above clears the cycle truth on every start, so the
+  // retry timers pass isCameraRetry and the truth is put back here at once
+  // (synchronously, before the first await). The cycle still ends only at the
+  // camera open, the used-up branches, or an explicit stop/force-kill/shutdown:
+  // those clear the flag in their own paths, and a user start, the enrolment
+  // come-back, the reload and a crash respawn keep the plain clearing.
+  if (opts.isCameraRetry === true) aiCameraRetrying = true;
   // A standby child waiting with the camera closed is not "already
   // running": the start below opens its camera instead of refusing with a
   // 409 (contract 2026-12-21).
@@ -4003,6 +4032,13 @@ async function startAiProcess(req, opts = {}) {
       err.status = 500;
       throw err;
     }
+    // The camera ask was accepted: the opening truth holds from here until
+    // the cycle really ends (camera open, retries used up, or a stop), the
+    // same truth a scheduled retry reports (defect D7). Without it the first
+    // answers of a cycle say cameraRetrying=false and the page flips to its
+    // idle truth before the first try even fails (T6 2026-12-23, 15 s flip).
+    // A refused ask throws above, so a start that failed never sets the truth.
+    aiCameraRetrying = true; // the camera is opening: /api/ai/process reports it (defect D7)
     if (req) logAudit(req.actor.id, 'ai.start', null, { pid: child.pid, standby: true });
     return { pid: child.pid, startedAt: aiStartedAt };
   }
@@ -4084,6 +4120,7 @@ async function startAiProcess(req, opts = {}) {
         aiCameraRetries += 1;
         aiLastError = `The camera gave no picture. Trying again by itself (try ${aiCameraRetries} of ${AI_CAMERA_RETRIES + 1})...`;
         console.log(`[AI] camera gave no picture (standby): trying again by itself (try ${aiCameraRetries} of ${AI_CAMERA_RETRIES + 1})`);
+        aiCameraRetrying = true; // the retry cycle is running: /api/ai/process reports it (defect D7)
         if (aiCameraRetryTimer) clearTimeout(aiCameraRetryTimer);
         aiCameraRetryTimer = setTimeout(() => {
           aiCameraRetryTimer = null; // fired: the handle would otherwise point at a dead timer
@@ -4091,7 +4128,9 @@ async function startAiProcess(req, opts = {}) {
           // meanwhile and this call SPAWNS, the fresh child owes the camera
           // start on its ready line (a live child takes the standby branch,
           // which asks /camera/start directly and ignores the flag).
-          startAiProcess(null, { oweStart: true })
+          // isCameraRetry: this start IS the retry's own, so startAiProcess
+          // puts the cycle truth back after its entry cancel clears it.
+          startAiProcess(null, { oweStart: true, isCameraRetry: true })
             .then(({ pid }) => {
               console.log(`[AI] camera retry succeeded: standby camera asked again (child pid ${pid})`);
             })
@@ -4106,6 +4145,7 @@ async function startAiProcess(req, opts = {}) {
       } else {
         console.log(`[AI] camera error in standby, retries used up: ${aiCameraError}`);
         aiLastError = aiCameraError;
+        aiCameraRetrying = false; // the cycle is over: the page may show the idle truth again (defect D7)
       }
       return;
     }
@@ -4144,6 +4184,7 @@ async function startAiProcess(req, opts = {}) {
     if (events.open) {
       aiCameraError = null;
       aiLastError = null;
+      aiCameraRetrying = false; // the camera opened: any retry cycle is over (defect D7)
     } else if (events.ready) {
       // The start owed to this child (a user start or restart, the enrolment
       // come-back or a camera retry): the fresh spawn could not ask for the
@@ -4155,6 +4196,10 @@ async function startAiProcess(req, opts = {}) {
         startStandbyCamera().then((answer) => {
           if (answer.ok) {
             console.log('[AI] the owed camera start was accepted; the camera is opening');
+            // The first start's camera ask (the fresh spawn could not ask
+            // while the models loaded): the same opening truth as the
+            // standby start branch above (defect D7, T6's offline flip at 15 s).
+            aiCameraRetrying = true; // the camera is opening: /api/ai/process reports it (defect D7)
           } else {
             const why = answer.reason || `HTTP ${answer.status}`;
             console.error(`[AI] the owed camera start failed (${why}); press Start AI to try again`);

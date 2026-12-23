@@ -28,7 +28,7 @@ export default function Camera() {
   // Process-management state for the Python child that Express supervises.
   // `running` = Express has a live child PID; distinct from `ai.status`
   // which only flips to 'online' once Python actually POSTs detections.
-  const [proc, setProc] = useState({ available: null, running: false, streamReady: false, standby: false, pid: null, startedAt: null, lastError: null });
+  const [proc, setProc] = useState({ available: null, running: false, streamReady: false, standby: false, cameraRetrying: false, pid: null, startedAt: null, lastError: null });
   const [procBusy, setProcBusy] = useState(false); // true during start/stop in-flight
   const [procError, setProcError] = useState('');
   // Timestamp of the most recent Start click (0 = none): it drives the 500 ms
@@ -100,12 +100,12 @@ export default function Camera() {
       if (!r.ok) throw new Error(`AI status unavailable (${r.status})`);
       const d = await r.json();
       if (requestId !== procRequestRef.current) return;
-      setProc({ available: true, running: !!d.running, streamReady: d.running === true && d.streamReady === true, standby: d.standby === true, pid: d.pid ?? null, startedAt: d.startedAt ?? null, lastError: d.lastError ?? null });
+      setProc({ available: true, running: !!d.running, streamReady: d.running === true && d.streamReady === true, standby: d.standby === true, cameraRetrying: d.cameraRetrying === true, pid: d.pid ?? null, startedAt: d.startedAt ?? null, lastError: d.lastError ?? null });
     } catch {
       if (requestId !== procRequestRef.current) return;
       // Fail closed: never retain a stale running/ready snapshot after a
       // backend outage or auth failure, which would keep requesting /stream.
-      setProc({ available: false, running: false, streamReady: false, standby: false, pid: null, startedAt: null, lastError: 'Cannot check the AI service. Check the backend connection and your sign-in session, then retry.' });
+      setProc({ available: false, running: false, streamReady: false, standby: false, cameraRetrying: false, pid: null, startedAt: null, lastError: 'Cannot check the AI service. Check the backend connection and your sign-in session, then retry.' });
     }
   }, [authHeaders]);
 
@@ -297,6 +297,20 @@ export default function Camera() {
   // camera still closed: say "Opening the camera..." instead of the wrong
   // "AI service is not running" (walk 2026-12-21 review finding 3).
   const openingCamera = !proc.running && proc.standby === true && startupDeadline > Date.now();
+  // The back end's retry truth (defect D7, walk 2026-12-22): during a camera
+  // retry cycle /api/ai/process answers running=false (the standby child is
+  // alive with its camera closed) but the cycle is not over, so the page must
+  // not fall back to the idle sentence. cameraRetrying is true from the
+  // scheduled retry until the camera opens, the retries are used up, or a
+  // stop/start cancels the cycle. cycleOpening drives the button, the Service
+  // badge and the preview sentence: the page follows the back end, never a
+  // timer of its own.
+  // openingCamera is also part of the cycle truth for the button and badge:
+  // from the Start click until the first camera error (about 12 s in the
+  // walk) the back end has no retry field yet, and the Start button must not
+  // come back inside the cycle (defect D7). The retry sentence itself is
+  // never page-made: it is proc.lastError, word for word from the server.
+  const cycleOpening = proc.running || proc.cameraRetrying === true || openingCamera;
   // What to show in the error box: an immediate start/stop failure wins;
   // otherwise the server-side reason the last AI run died (e.g. the GPU
   // gate's "Incompatible hardware — GPU required"). Only shown while the
@@ -368,7 +382,8 @@ export default function Camera() {
         <div className="page-header-actions">
           <span className={`live-cam-ai-pill ${aiOnline ? 'is-on' : 'is-off'}`}>
             <span className="live-cam-ai-dot" />
-            {aiOnline ? 'AI Online' : 'AI Offline'}
+            {/* The pill speaks the Service badge's words (defect D7, T6): while a start cycle runs (models loading, camera opening, retrying) it says "Starting up…", not "AI Offline". */}
+            {aiOnline ? 'AI Online' : cycleOpening ? 'Starting up…' : 'AI Offline'}
           </span>
         </div>
       </div>
@@ -404,9 +419,10 @@ export default function Camera() {
 
             {!proc.running && (
               <div className="live-cam-overlay">
-                <VideoOff size={56} />
-                <p>{proc.available === false ? 'AI status unavailable' : proc.available === null ? 'Checking AI service…' : openingCamera ? 'Opening the camera...' : 'AI service is not running'}</p>
-                <small>{proc.available === false ? 'Check that the backend is running and you are signed in. No camera connection will be attempted.' : proc.available === null ? 'Waiting for the backend status check.' : <>Click <strong>Start AI</strong> when you are ready to use recognition. Manual attendance works without it.</>}</small>
+                {proc.cameraRetrying ? <Loader2 size={56} className="live-cam-spin" /> : <VideoOff size={56} />}
+                {/* The cycle's story stays until the server replaces it: once the retry truth ends, the box shows the server's own final reason (lastError, the camera sentence at the end of a cycle), never a page-made idle sentence (defect D7, T6's end state). */}
+                <p>{proc.available === false ? 'AI status unavailable' : proc.available === null ? 'Checking AI service…' : proc.cameraRetrying ? (proc.lastError || 'Opening the camera...') : openingCamera ? 'Opening the camera...' : (proc.lastError || 'AI service is not running')}</p>
+                <small>{proc.available === false ? 'Check that the backend is running and you are signed in. No camera connection will be attempted.' : proc.available === null ? 'Waiting for the backend status check.' : proc.cameraRetrying ? 'The backend is retrying the camera by itself; the picture appears here when the camera opens. Stop AI ends the wait.' : <>Click <strong>Start AI</strong> when you are ready to use recognition. Manual attendance works without it.</>}</small>
                 {proc.available === false && <button className="btn btn-outline" onClick={fetchProc}>Retry status check</button>}
               </div>
             )}
@@ -519,7 +535,7 @@ export default function Camera() {
               if (aiOnline) {
                 return <span className="badge badge-present">AI Online</span>;
               }
-              if (proc.running) {
+              if (cycleOpening) {
                 return <span className="badge badge-late">Starting up…</span>;
               }
               return <span className="badge badge-absent">AI Offline</span>;
@@ -537,7 +553,7 @@ export default function Camera() {
           </div>
 
           <div className="live-cam-ai-controls">
-            {proc.running ? (
+            {cycleOpening ? (
               <button
                 type="button"
                 className="btn btn-danger live-cam-ai-btn"

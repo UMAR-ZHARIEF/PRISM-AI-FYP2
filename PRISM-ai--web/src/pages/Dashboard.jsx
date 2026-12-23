@@ -290,6 +290,31 @@ export default function Dashboard() {
       .slice(0, 5);
   }, [watchlistRows, dbStudents, isTeacher, selectedYear]);
 
+  // Students by id (string keys, matching watchlist row ids): resolves a risk
+  // row to the student's class_section_id for the at-risk scope filter below.
+  const studentById = useMemo(() => {
+    const map = new Map();
+    for (const s of dbStudents) map.set(String(s.id), s);
+    return map;
+  }, [dbStudents]);
+
+  // ONE at-risk rule (decisions.md): a pupil is at risk when the two-week
+  // score's band is High. Same source the Engagement page reads
+  // (/api/engagement/risk, rows already fetched above for the watchlist),
+  // never the same-day at_risk flag the class-average gate can clear.
+  // Scope: teacher classes come from the route itself, the year from the
+  // year-scoped students hook (the same gate the watchlist applies), and the
+  // class filter (a section id) from the student's class_section_id.
+  const atRiskHighCount = useMemo(() => {
+    const visible = (!isTeacher && !selectedYear) ? null : studentById;
+    return watchlistRows
+      .filter(row => row.band === 'high')
+      .filter(row => !visible || visible.has(row.id))
+      .filter(row => filterClass === 'all'
+        || studentById.get(row.id)?.class_section_id === filterClass)
+      .length;
+  }, [watchlistRows, studentById, isTeacher, selectedYear, filterClass]);
+
   // null == "no client-side filter" (admin / non-teacher).
   // [] (empty array) == teacher with no homeroom assignment.
   const myClassSectionIds = useMemo(() => {
@@ -1246,9 +1271,17 @@ export default function Dashboard() {
                 <div className={`eng-bar-fill tone-${engagementTone}`} style={{ width: `${engagementStats.attentiveAvg}%` }} />
               </div>
               <div className="eng-overview-foot">
-                {engagementStats.atRiskCount > 0 && (
-                  <span className="badge badge-absent">{engagementStats.atRiskCount} at risk</span>
-                )}
+                {/* At-risk badge: the High-band count for the current view
+                    scope (year + class filter), from /api/engagement/risk,
+                    the same source the Engagement page reads. Dash while the
+                    risk rows or the scope students are still loading, or when
+                    the risk fetch failed: an unknown state must never read as
+                    a count. */}
+                {watchlistLoading || watchlistError || studentsLoading ? (
+                  <span className="mono">—</span>
+                ) : atRiskHighCount > 0 ? (
+                  <span className="badge badge-absent">{atRiskHighCount} at risk</span>
+                ) : null}
                 <Link to="/dashboard/engagement" className="eng-overview-link">View details</Link>
               </div>
             </div>
