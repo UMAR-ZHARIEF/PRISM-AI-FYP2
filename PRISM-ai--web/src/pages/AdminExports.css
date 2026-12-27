@@ -101,6 +101,15 @@
 }
 .adminexports-date-input:focus { background: var(--yellow); }
 
+/* === HINT (attendance row) =============================== */
+.adminexports-hint {
+  flex-basis: 100%;
+  font-family: var(--body);
+  font-size: 14px;
+  color: var(--ink-soft);
+  margin: 0;
+}
+
 /* === WARNING (faces row) ================================= */
 .adminexports-warning {
   font-family: var(--body);

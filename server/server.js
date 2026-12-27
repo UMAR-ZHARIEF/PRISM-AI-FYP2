@@ -3237,6 +3237,79 @@ app.get('/api/admin/export/engagement.csv', requireAdmin, async (req, res) => {
   }
 });
 
+// GET /api/admin/export/attendance.csv?from=YYYY-MM-DD&to=YYYY-MM-DD: every
+// attendance_record (columns from migrations 0001 and 0005, no created_at)
+// in the date range, every class, no row cap (selectAllRows pages past the
+// 1000-row API cap over the unique date+student_id order). Both dates are
+// optional local dates: a missing end defaults on its own (To to today,
+// From to 30 days back), so no dates at all means the last 30 days up to
+// today. A record with no marker is an AI camera check-in (marked_by null,
+// see the AI insert), exported as "camera"; otherwise the marker's name
+// comes through the table's only profiles link.
+app.get('/api/admin/export/attendance.csv', requireAdmin, async (req, res) => {
+  try {
+    let from = String(req.query.from || '').trim();
+    let to = String(req.query.to || '').trim();
+    if ((from && !isValidDateStr(from)) || (to && !isValidDateStr(to))) {
+      return res.status(400).json({ error: 'from and to must be YYYY-MM-DD dates' });
+    }
+    if (from && to && from > to) {
+      return res.status(400).json({ error: 'The from date must be on or before the to date.' });
+    }
+
+    // Fill each missing end independently, from local date parts so no UTC
+    // round-trip shifts the day.
+    const now = new Date();
+    if (!to) to = localDateStr(now);
+    if (!from) {
+      from = localDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30));
+    }
+
+    const { data: records, error } = await selectAllRows(() => supabase
+      .from('attendance_records')
+      .select('student_id, date, status, arrival_time, marked_by, notes, student:students(full_name, student_number, year_num, class_section:class_sections(name)), marker:profiles(full_name)')
+      .gte('date', from)
+      .lte('date', to)
+      .order('date')
+      .order('student_id'));
+    if (error) return res.status(500).json({ error: error.message });
+
+    // File order: date, then year, class, pupil name.
+    const sorted = (records || []).slice().sort((a, b) => {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      const yearA = a.student?.year_num ?? 0;
+      const yearB = b.student?.year_num ?? 0;
+      if (yearA !== yearB) return yearA - yearB;
+      const classA = a.student?.class_section?.name ?? '';
+      const classB = b.student?.class_section?.name ?? '';
+      if (classA !== classB) return classA.localeCompare(classB);
+      return (a.student?.full_name ?? '').localeCompare(b.student?.full_name ?? '');
+    });
+
+    logAudit(req.actor.id, 'export.run', null, { what: 'attendance', rows: sorted.length });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="attendance.csv"');
+    res.send(csvBody(
+      ['date', 'full_name', 'student_number', 'year', 'class', 'status', 'arrival_time', 'marked_by', 'notes'],
+      sorted.map(r => [
+        r.date,
+        r.student?.full_name ?? '',
+        r.student?.student_number ?? '',
+        r.student?.year_num ?? '',
+        r.student?.class_section?.name ?? '',
+        r.status,
+        r.arrival_time ?? '',
+        r.marker?.full_name || 'camera',
+        r.notes ?? '',
+      ]),
+    ));
+  } catch (e) {
+    console.error('[admin/export/attendance.csv] failed:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // GET /api/admin/export/faces: the enrolled-faces file itself
 // (ai-service/edge/enrolled_students.json, see ENROLLED_DB_PATH and its
 // AI_TEST_MODE override) sent as an attachment. It holds face vectors, so

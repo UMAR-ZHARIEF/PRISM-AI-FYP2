@@ -586,3 +586,7 @@ memory):
 - `GET /api/ai/enroll/stream`: the live classroom-capture picture, relayed
   from the helper program; the pass-key is checked first (and the pass-key
   comes only from the administrator-only ticket route).
+- `GET /api/admin/export/attendance.csv` (administrator only): every
+  attendance record between the `from` and `to` dates (YYYY-MM-DD, empty
+  dates mean the last 30 days up to today), every class, no row cap; this is
+  the file the Admin Panel's Exports tab downloads.

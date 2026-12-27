@@ -16,7 +16,12 @@ export default function AdminExports() {
   // Feeling data export window (both YYYY-MM-DD from the date inputs).
   const [engagementFrom, setEngagementFrom] = useState('');
   const [engagementTo, setEngagementTo] = useState('');
-  // Which export is running ('', 'students', 'engagement' or 'faces').
+  // Attendance export window: both dates optional, an empty date is filled
+  // by the back end (To to today, From to 30 days back).
+  const [attendanceFrom, setAttendanceFrom] = useState('');
+  const [attendanceTo, setAttendanceTo] = useState('');
+  // Which export is running ('', 'students', 'engagement', 'attendance' or
+  // 'faces').
   const [busyExport, setBusyExport] = useState('');
   const [exportError, setExportError] = useState('');
   // Sending-status fetch: 'loading' | 'ok' | 'failed'.
@@ -110,6 +115,17 @@ export default function AdminExports() {
     );
   }, [engagementFrom, engagementTo, runExport]);
 
+  // The attendance download goes out with empty dates allowed: the back end
+  // answers with the last 30 days up to today when a date is missing, so no
+  // client-side check is needed here.
+  const runAttendanceExport = useCallback(function runAttendanceExport() {
+    const params = [];
+    if (attendanceFrom) params.push(`from=${encodeURIComponent(attendanceFrom)}`);
+    if (attendanceTo) params.push(`to=${encodeURIComponent(attendanceTo)}`);
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
+    runExport('attendance', `/api/admin/export/attendance.csv${query}`, 'attendance.csv');
+  }, [attendanceFrom, attendanceTo, runExport]);
+
   // The light: green only for the real sending modes, yellow for practice
   // mode, red when the status could not be read at all.
   let lightKind = 'yellow';
@@ -185,6 +201,44 @@ export default function AdminExports() {
               type="button"
               className="btn btn-primary adminexports-btn"
               onClick={runEngagementExport}
+              disabled={busyExport !== ''}
+            >
+              Download
+            </button>
+          </div>
+        </div>
+
+        <div className="adminexports-row">
+          <div className="adminexports-row-text">
+            <h3 className="adminexports-row-title">Attendance records (CSV)</h3>
+            <p className="adminexports-row-desc">
+              Every attendance mark between two dates, for every class, in one file.
+            </p>
+          </div>
+          <div className="adminexports-row-actions">
+            <div className="adminexports-dates">
+              <label className="adminexports-date-label" htmlFor="adminexports-att-from">From</label>
+              <input
+                id="adminexports-att-from"
+                type="date"
+                className="adminexports-date-input"
+                value={attendanceFrom}
+                onChange={e => setAttendanceFrom(e.target.value)}
+              />
+              <label className="adminexports-date-label" htmlFor="adminexports-att-to">To</label>
+              <input
+                id="adminexports-att-to"
+                type="date"
+                className="adminexports-date-input"
+                value={attendanceTo}
+                onChange={e => setAttendanceTo(e.target.value)}
+              />
+              <p className="adminexports-hint">Leave both dates empty for the last 30 days.</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary adminexports-btn"
+              onClick={runAttendanceExport}
               disabled={busyExport !== ''}
             >
               Download
