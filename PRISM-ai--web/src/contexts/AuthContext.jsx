@@ -25,18 +25,21 @@ export function useAuth() {
   return ctx;
 }
 
+// `failed` means we got no usable answer (network or server error), so the
+// caller learns nothing about the account. `failed: false` with a null profile
+// is a real answer: there is no row, or the account is deactivated.
 async function fetchProfile(userId) {
-  if (!userId) return null;
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
-    .single();
-  if (error) {
-    // Profile row may not exist yet for a freshly-created auth user; don't crash the app.
-    return null;
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
+    if (error) return { failed: true, profile: null };
+    return { failed: false, profile: data?.is_active === false ? null : data };
+  } catch {
+    return { failed: true, profile: null };
   }
-  return data;
 }
 
 export default function AuthProvider({ children }) {
@@ -102,24 +105,54 @@ export default function AuthProvider({ children }) {
 
   useEffect(() => {
     let cancelled = false;
+    let profileUserId = null; // user the profile state belongs to
+    let lastRequest = 0; // number of the newest profile request
+    let lastAnswer = 0; // requests up to this number may no longer set the profile
+
+    // Point the profile state at a user (null = signed out). When the user
+    // changes, drop the old profile at once and ignore requests in flight.
+    const setProfileUser = (userId) => {
+      if (userId === profileUserId) return;
+      profileUserId = userId;
+      lastAnswer = lastRequest;
+      setProfile((prev) => (prev?.id === userId ? prev : null));
+    };
+
+    const loadProfile = async (userId) => {
+      setProfileUser(userId);
+      lastRequest += 1;
+      const request = lastRequest;
+      setProfileLoading(true);
+      const result = await fetchProfile(userId);
+      if (cancelled) return;
+      // A failed refetch keeps the profile we have, so a network blip does not
+      // redirect the user and destroy the page. An older answer never replaces
+      // a newer one.
+      if (!result.failed && request > lastAnswer) {
+        lastAnswer = request;
+        setProfile(result.profile);
+      }
+      if (request === lastRequest) setProfileLoading(false);
+    };
 
     // 1. Read any cached session on mount.
     (async () => {
-      const { data } = await supabase.auth.getSession();
-      const initialSession = data?.session ?? null;
-      if (cancelled) return;
-      sessionRef.current = initialSession;
-      setSession(initialSession);
-      armExpiryWarning(initialSession);
-
-      if (initialSession?.user?.id) {
-        const p = await fetchProfile(initialSession.user.id);
+      try {
+        const { data } = await supabase.auth.getSession();
+        const initialSession = data?.session ?? null;
         if (cancelled) return;
-        setProfile(p);
-      }
+        sessionRef.current = initialSession;
+        setSession(initialSession);
+        armExpiryWarning(initialSession);
 
-      if (cancelled) return;
-      setLoading(false);
+        if (initialSession?.user?.id) {
+          await loadProfile(initialSession.user.id);
+        }
+      } catch (err) {
+        console.error('Could not restore the session:', err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     })();
 
     // 2. Listen for subsequent auth changes (sign-in / sign-out / token refresh).
@@ -136,14 +169,13 @@ export default function AuthProvider({ children }) {
         // again — clear any stale "expired" flag from a previous session.
         setSessionExpired(false);
         userSignedOutRef.current = false;
-        setProfileLoading(true);
-        fetchProfile(newSession.user.id).then((p) => {
-          if (cancelled) return;
-          setProfile(p);
-          setProfileLoading(false);
-        });
+        // Not awaited: the SDK holds its auth lock while this callback runs,
+        // and the query needs that lock.
+        loadProfile(newSession.user.id);
       } else {
+        setProfileUser(null);
         setProfile(null);
+        setProfileLoading(false);
         // Distinguish "user logged out on purpose" from "the SDK lost the
         // session" (expired refresh token, revoked server-side, etc.).
         const involuntary =
