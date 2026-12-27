@@ -292,20 +292,26 @@ EMOTION_CONF_THRESHOLD = 0.15   # min YOLO score to keep an emotion box
 EMOTION_NMS_IOU = 0.45          # NMS overlap threshold for emotion boxes
 FACE_CROP_PADDING = 30          # px of context added around each face crop
 
-# Head-turn gate for the emotion model. best_v2 has no "can't tell" class, so
-# a side-on face is forced into one of its 10 emotions — measured 2026-12-03
-# on a USB webcam: 20 of 23 turned frames came out disengaged (18 Sad)
-# while the subject held a neutral face. A face whose head-turn ratio (see
-# head_turn_ratio) exceeds this gets NO emotion: gray box, null emotion in the
-# payload, and the server records no engagement sample for it. 0.25 was set
-# by eye from that session, not tuned.
+# Head-turn gate for the emotion model. The 4-class model has no "can't tell"
+# class, so a side-on face would be forced into one of its 4 emotions. A face
+# whose head-turn ratio (see head_turn_ratio) exceeds this gets NO emotion:
+# gray box, null emotion in the payload, and the server records no engagement
+# sample for it.
+# History: 0.25 was set by eye, not tuned, with the old 10-class best_v2 model
+# (2026-12-03, USB webcam: 20 of 23 turned frames came out disengaged, 18 of
+# them Sad, while the subject held a neutral face). Those numbers predate the
+# 4-class model.
 HEAD_TURN_MAX = 0.25
 
 # ── Emotion confidence + smoothing + looking-away (2026-12-04) ──────────────
-# best_v2 always names SOME emotion, even when its top class score is tiny
-# (a 12% "Sad" used to turn the box red). Below EMOTION_MIN_SCORE the reading
-# is "unsure": no label, no engagement sample. Starting value, tuned on the
-# a network camera; raw scores are printed in the [AI] log line for that purpose.
+# An emotion model always names SOME emotion, even when its top class score is
+# tiny. Below the loaded model's minimum score (EmotionEngine.min_score) the
+# reading is "unsure": no label, no engagement sample. Raw scores are printed
+# in the [AI] log line for tuning.
+# EMOTION_MIN_SCORE and EMOTION_MIN_VOTES apply only to an older 10-class file;
+# the current 4-class model uses the EMOTION_4CLASS_* values below. History:
+# 0.30 was the starting value for best_v2, where a 12% "Sad" used to turn the
+# box red.
 EMOTION_MIN_SCORE = 0.30
 # Each tracked face keeps its last EMOTION_HISTORY readings (one per emotion
 # pass) and shows the most common one, so a single bad frame cannot flip a
@@ -1144,8 +1150,9 @@ def build_absent_rows(seen_snapshot, now_monotonic,
 
     Rows are payload-only: they are appended to the dashboard payload and
     never to annotation_cache, so an absent identity can never appear in the
-    live overlay or the MJPEG stream. emotion falls back to 'Neutral'
-    because the database CHECK constraint only allows known labels.
+    live overlay or the MJPEG stream. An identity with no known emotion
+    is sent with emotion None, never a made-up label; the server stores the
+    'no_face' sample with a NULL emotion, like a looking-away row.
     """
     rows = []
     # Longest-absent first, so when the sanity cap bites it drops the
@@ -1157,7 +1164,7 @@ def build_absent_rows(seen_snapshot, now_monotonic,
             continue
         emotion = info.get("last_emotion")
         if not emotion or str(emotion).strip().lower() not in VALID_EMOTION_LABELS:
-            emotion = "Neutral"
+            emotion = None
         rows.append({
             "student_name": info.get("student_name") or identity_key,
             "student_class": info.get("last_class"),

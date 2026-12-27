@@ -582,6 +582,30 @@ class TestPayloadRow(unittest.TestCase):
         self.assertNotIn("last_emotion", tr)
 
 
+# ── build_absent_rows (synthetic 'no_face' rows after 60 s out of view) ─────
+
+class TestBuildAbsentRows(unittest.TestCase):
+    def absent_row(self, last_emotion):
+        seen = {"uuid-1": {"last_seen_monotonic": 0.0, "student_name": "Ali",
+                           "last_class": "1A", "last_emotion": last_emotion,
+                           "student_uuid": "uuid-1"}}
+        (row,) = fr.build_absent_rows(
+            seen, now_monotonic=fr.ABSENCE_SYNTHETIC_THRESHOLD)
+        self.assertEqual(row["engagement_state"], "no_face")
+        self.assertIs(row["engagement_only"], True)
+        self.assertIsNone(row["emotion_confidence"])
+        return row
+
+    def test_no_known_emotion_sends_none(self):
+        self.assertIsNone(self.absent_row(None)["emotion"])
+
+    def test_unknown_label_sends_none(self):
+        self.assertIsNone(self.absent_row("Bored")["emotion"])
+
+    def test_last_known_emotion_is_kept(self):
+        self.assertEqual(self.absent_row("focused")["emotion"], "focused")
+
+
 if __name__ == "__main__":
     unittest.main()
 

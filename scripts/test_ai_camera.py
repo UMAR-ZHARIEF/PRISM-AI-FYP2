@@ -71,8 +71,8 @@ def run_test(camera_idx=1, num_frames=15, output_image_path="test_camera_result.
     print("\n[STEP 1] Initializing InsightFace on GPU...")
     app = init_face_app(det_size=(320, 320))
 
-    # 2. Initialize Emotion Model (YOLOv8 best_v2.onnx)
-    print("\n[STEP 2] Initializing Emotion Model (best_v2.onnx)...")
+    # 2. Initialize Emotion Model (YOLOv8n, 4 classes: focused, happy, upset, worried)
+    print(f"\n[STEP 2] Initializing Emotion Model ({EMOTION_MODEL_PATH.name})...")
     emotion_model = EmotionEngine(EMOTION_MODEL_PATH, ["CPUExecutionProvider"])
 
     # 3. Load enrolled students if any

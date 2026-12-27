@@ -26,7 +26,6 @@ import numpy as np  # noqa: E402
 
 from camera_source import describe_source, open_capture, parse_source  # noqa: E402
 from face_recognition import (  # noqa: E402
-    EMOTION_MIN_SCORE,
     EMOTION_MODEL_PATH,
     EmotionEngine,
     crop_face_with_padding,
@@ -120,7 +119,7 @@ def main():
                 "w": x2 - x1, "h": y2 - y1, "turn_ratio": round(float(turn), 3),
                 "turned": int(turned), "best_name": names[best], "similarity": round(sim, 3),
                 "recognised": int(who != "Unknown"), "emotion": label,
-                "emotion_score": round(score, 3), "emotion_shown": int(score >= EMOTION_MIN_SCORE),
+                "emotion_score": round(score, 3), "emotion_shown": int(score >= emo.min_score),
             })
             col = (0, 200, 0) if who != "Unknown" else (0, 0, 255)
             cv2.rectangle(ann, (x1, y1), (x2, y2), col, 2)

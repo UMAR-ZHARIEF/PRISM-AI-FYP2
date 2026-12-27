@@ -47,30 +47,36 @@ different label, which is the problem this retrain is meant to fix.
 
 ## Swapping the model in
 
-Do these steps **before** the new model reaches a real classroom run. Any step you skip either
-throws data away or mislabels it:
+The retrained model is already the default on this branch: `ai-service/edge/emotion_4class_v1.onnx`.
+The old 10-class `best_v2.onnx` has been removed, so there is no backup model file in the repo.
+If you need it for a comparison, restore it from git history (`git show
+fb8451f^:ai-service/edge/best_v2.onnx > <file outside the repo>`).
 
-1. **Database: a new migration is required.** `engagement_records.emotion` has a CHECK constraint
-   (`supabase/migrations/0009_emotion_check_alignment.sql`) that only allows the 10 old labels.
-   Every new sample (`focused`, `happy`, `upset`, `worried`) would fail to insert. Add
-   `0016_...sql`, which drops the constraint and re-adds it with the old labels plus the 4 new
-   lowercase ones, so old rows stay valid. Apply it to the **test** project first.
-2. **`ai-service/edge/face_recognition.py`**:
-   - `FALLBACK_EMOTION_CLASSES` -> `["focused", "happy", "upset", "worried"]`.
-   - `ATTENTIVE_EMOTIONS` -> `{"focused", "happy"}` and `DISENGAGED_EMOTIONS` -> `{"upset", "worried"}`.
-     Unknown labels currently map to no engagement state, and the server then defaults them to `attentive`.
-   - `VALID_EMOTION_LABELS` is built from `FALLBACK_EMOTION_CLASSES`, so it updates once that list changes.
-   - The no-face fallback `emotion = "Neutral"` (in the absent-identity payload builder) should become `"focused"`,
-     or another label the new CHECK allows.
-   - Point `EMOTION_MODEL_PATH` at the new file, or pass `--emotion-model path/to/emotion_4class.onnx`
-     to try it without editing code.
-   - Re-tune `EMOTION_MIN_SCORE` (0.30) on the camera. The score distribution of the new model
-     will differ from the old one.
-   - Update the comments that say "10 emotions".
-3. **Frontend**: `PRISM-ai--web/src/pages/Engagement.jsx` `EMOTION_TONES` already has `focused`
-   and `happy`, but not `upset` or `worried`, which would render in the neutral tone. Add
-   `upset: 'r', worried: 'r'`.
-4. Copy `emotion_4class.onnx` into `ai-service/edge/`. The edge venv only needs `onnxruntime`;
-   it does not need torch or ultralytics.
-5. Test on the camera with the head-turn gate and smoothing switched on as normal. Hold a still face
-   for a minute and check that the label stays put.
+Already in the code:
+
+- `face_recognition.py`: `EMOTION_MODEL_PATH`, the engagement mapping and valid labels, and a
+  minimum score of 0.70 with 3 of 4 votes, chosen automatically when a 4-class model is loaded.
+- `Engagement.jsx`: colours for `upset` and `worried`.
+- `scripts/accuracy_test.py`: groups for the new labels, and `--emotion-model` to test another file.
+
+**Before the 4-class model writes engagement rows to a database**, apply
+`supabase/migrations/0027_emotion_four_class_labels.sql` to it. `engagement_records.emotion` has a
+CHECK constraint that otherwise allows only the old labels, so every sample labelled `focused`,
+`happy`, `upset` or `worried` is refused. The migration keeps the old labels, so existing rows stay
+valid. Its status **needs confirming**: it is believed to be applied to the test project only.
+Check the constraint on each database rather than relying on this note.
+
+Still to do:
+
+1. Test on the classroom camera with the head-turn gate and smoothing on. Hold a still face for a
+   minute and check that the label stays put. The 0.70 score and 3 votes were tuned on held-out
+   FER2013/FER+ faces, not on that camera, so re-tune `EMOTION_4CLASS_MIN_SCORE` and
+   `EMOTION_4CLASS_MIN_VOTES` if needed.
+2. Decide whether `worried` should count as disengaged, since it includes surprised faces (see the
+   mapping above).
+3. Update the privacy policy, which still says there are ten feeling labels, as a new policy version.
+
+To try a later retrain, copy its `emotion_4class.onnx` into `ai-service/edge/` under a new version
+name and pass it with `--emotion-model`. Once it proves better, change `EMOTION_MODEL_PATH`, and the
+`--emotion-model` default in `scripts/accuracy_test.py`. The edge venv only needs `onnxruntime`; it
+does not need torch or ultralytics.

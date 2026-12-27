@@ -28,7 +28,7 @@ const EMOTION_TONES = {
   focused: 'g', attentive: 'g', calm: 'g', engaged: 'g', happy: 'g', joy: 'g',
   neutral: 'y', tired: 'y',
   sad: 'r', angry: 'r', disgust: 'r', fear: 'r', distracted: 'r', drowsy: 'r',
-  anxious: 'r', confused: 'r',
+  anxious: 'r', confused: 'r', upset: 'r', worried: 'r',
 };
 
 const AVA_COLORS = ['r', 'y', 'g', 'o', 'k'];

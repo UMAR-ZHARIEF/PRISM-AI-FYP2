@@ -31,11 +31,14 @@ EDGE_DIR = REPO_ROOT / "ai-service" / "edge"
 sys.path.insert(0, str(EDGE_DIR))
 
 # Model labels grouped into the three emotions participants are asked to act.
-# Anything else (Angry, Disgust) counts as a wrong label.
+# Anything else (Angry, Disgust) counts as a wrong label. The lowercase labels
+# happy / upset / worried / focused come from the current 4-class model, whose
+# "upset" also covers angry and disgusted faces. The capitalised ones are the
+# older 10-class labels, kept so --report-only still works on earlier CSVs.
 EMOTION_GROUPS = {
-    "happy": {"Happy", "Excited"},
-    "sad": {"Sad", "Worried", "Fear"},
-    "neutral": {"neutral", "Serious", "Thinking"},
+    "happy": {"Happy", "Excited", "happy"},
+    "sad": {"Sad", "Worried", "Fear", "upset", "worried"},
+    "neutral": {"neutral", "Serious", "Thinking", "focused"},
 }
 COLUMNS = ["trial", "kind", "participant", "distance_m", "angle", "expect_emotion",
            "expect_away", "t", "n_faces", "face", "det_score", "w", "h", "turn_ratio",
@@ -258,8 +261,7 @@ class LatestFrame:
 def analyse(frame, models, threshold):
     """Run the live service's models on one frame; one dict per face, largest first."""
     import numpy as np
-    from face_recognition import (EMOTION_MIN_SCORE, crop_face_with_padding,
-                                  head_turn_ratio, is_head_turned)
+    from face_recognition import crop_face_with_padding, head_turn_ratio, is_head_turned
     app, emo, names, embs = models
     faces = sorted(app.get(frame), key=lambda f: -(f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
     res = []
@@ -281,7 +283,7 @@ def analyse(frame, models, threshold):
             "turn_ratio": -1 if ratio is None else round(float(ratio), 3), "turned": int(turned),
             "pred_name": names[best] if sim >= threshold else "Unknown",
             "similarity": round(sim, 3), "emotion": label, "emotion_score": round(score, 3),
-            "emotion_shown": int(score >= EMOTION_MIN_SCORE),
+            "emotion_shown": int(score >= emo.min_score),
         })
     return res
 
@@ -308,10 +310,10 @@ def run_session(a, people, scenario, out_dir):
     import cv2
     import numpy as np
     from camera_source import describe_source, open_capture, parse_source
-    from face_recognition import EMOTION_MODEL_PATH, EmotionEngine, init_face_app, load_enrolled_students
+    from face_recognition import EmotionEngine, init_face_app, load_enrolled_students
 
     app = init_face_app(det_size=(a.det_size, a.det_size))
-    emo = EmotionEngine(EMOTION_MODEL_PATH, ["CPUExecutionProvider"])
+    emo = EmotionEngine(Path(a.emotion_model), ["CPUExecutionProvider"])
     names, embs, _ = load_enrolled_students()
     enrolled = {bare(n) for n in names}
     missing = [p for p in people if p.lower() not in enrolled]
@@ -421,6 +423,8 @@ def main():
     p.add_argument("--snapshots", action="store_true", help="save a frame every 10 s (shows faces)")
     p.add_argument("--out", default=str(REPO_ROOT / "accuracy-results"))
     p.add_argument("--report-only", default="", help="existing samples.csv: rebuild report.md only")
+    p.add_argument("--emotion-model", default=str(EDGE_DIR / "emotion_4class_v1.onnx"),
+                   help="emotion ONNX file to test (default: emotion_4class_v1.onnx, the live model)")
     a = p.parse_args()
     people = [x.strip() for x in a.people.split(",") if x.strip()]
 
@@ -434,7 +438,7 @@ def main():
 
     with open(a.scenario, encoding="utf-8") as fh:
         scenario = json.load(fh)
-    out_dir = Path(a.out) / datetime.now().strftime("run_%Y%m%d_%H%M%S")
+    out_dir = Path(a.out) / (datetime.now().strftime("run_%Y%m%d_%H%M%S_") + Path(a.emotion_model).stem)
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = run_session(a, people, scenario, out_dir)
     report = summarise(rows, people)
