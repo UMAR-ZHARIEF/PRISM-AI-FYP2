@@ -234,7 +234,7 @@ export default function DashboardLayout() {
                     <span className="teacher-badge-pill">
                       {teacherClassSections.length === 1
                         ? `Year ${teacherClassSections[0].year_num} ${teacherClassSections[0].name}`
-                        : 'Class: Assigned'}
+                        : 'No class'}
                     </span>
                   </div>
                 ) : (

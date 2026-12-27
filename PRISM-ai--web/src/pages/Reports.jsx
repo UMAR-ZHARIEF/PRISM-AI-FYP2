@@ -22,6 +22,10 @@ const formatLongDate = (iso) => { const d = new Date(`${iso}T00:00:00`); return 
 // Avatar colour rotation for table rows
 const AVA_COLORS = ['r', 'y', 'g', 'o', 'k'];
 
+// Session-storage key for the teacher's picked class on this page. The pick
+// survives reloads within the tab; a fresh sign-in starts from the homeroom.
+const PICKED_CLASS_KEY = 'prism-ai-reports-class-pick';
+
 // Resolve the class-section row behind a student or record: the hook-loaded
 // section list first, then the section joined onto the student/record, then
 // the id -> name map. Null when nothing resolves.
@@ -70,9 +74,80 @@ export default function Reports() {
     return { fromDate: toIso(from), toDate: toIso(t), todayStr: toIso(t) };
   }, [dateRange]);
 
-  // Hooks: load real attendance, students, and class sections for the picked year.
+  // Signed-in staff profile and role. Hoisted above the data hooks because
+  // the teacher's picked class (below) decides the year the students hook
+  // loads for.
+  const { profile } = useAuth();
+  const role = profile?.role;
+  const isTeacher = role === 'teacher';
+
+  // Hooks: load real attendance, then students and class sections for the
+  // view year (teachers: the picked class's year; admins: the top-bar year).
   const { records, loading: attLoading, error: attError } = useAttendance({ fromDate, toDate });
-  const { students: yearStudents, loading: stuLoading } = useStudents({ year: selectedYear });
+
+  // ---------- Class picker (teacher) --------------------------------------
+  // Wider class list, straight from the same source the Students page uses:
+  // useClassSections with no year. For a teacher the database returns the
+  // wider rule (the homeroom class plus every class of each year the teacher
+  // teaches a subject in, the teacher_class_ids rule); admins get every
+  // class. Never filtered or rewritten here.
+  const [storedPick, setStoredPick] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(PICKED_CLASS_KEY) || null;
+    } catch {
+      // Storage unavailable (private mode): the default pick applies.
+      return null;
+    }
+  });
+  const { classSections: widerSections, loading: widerLoading, error: widerError } = useClassSections();
+
+  // Homeroom sections from the wider list (year-independent): drives the
+  // default pick and the first picker entry.
+  const homeroomWide = useMemo(() => {
+    if (!isTeacher || !profile?.id) return [];
+    return (widerSections || []).filter(s => s.homeroom_teacher_id === profile.id);
+  }, [widerSections, isTeacher, profile]);
+
+  // Picker options: the homeroom class first, then every other class of the
+  // wider rule, each in the hook's year-then-name order. Labels follow the
+  // Students page: "Year N Name".
+  const pickerSections = useMemo(() => {
+    if (!isTeacher) return [];
+    const mine = (widerSections || []).filter(s => s.homeroom_teacher_id === profile?.id);
+    const rest = (widerSections || []).filter(s => s.homeroom_teacher_id !== profile?.id);
+    return [...mine, ...rest];
+  }, [widerSections, isTeacher, profile]);
+
+  // The picked class: the stored choice while it is still in the list, else
+  // the homeroom class (the default on a fresh sign-in). Teachers with no
+  // homeroom never resolve a pick: the no-class state owns their page.
+  const pickedClassId = useMemo(() => {
+    if (!isTeacher || homeroomWide.length === 0) return null;
+    if (storedPick && pickerSections.some(s => s.id === storedPick)) return storedPick;
+    return homeroomWide[0]?.id || null;
+  }, [isTeacher, homeroomWide, storedPick, pickerSections]);
+
+  const pickedSection = useMemo(() => (
+    pickedClassId ? (widerSections || []).find(s => s.id === pickedClassId) || null : null
+  ), [widerSections, pickedClassId]);
+  const pickedLabel = pickedSection ? `Year ${pickedSection.year_num} ${pickedSection.name}` : '';
+
+  const handlePickClass = (id) => {
+    setStoredPick(id);
+    setPage(1);
+    try {
+      window.sessionStorage.setItem(PICKED_CLASS_KEY, id);
+    } catch {
+      // Private-mode storage: the pick still holds for this session in memory.
+    }
+  };
+
+  // Teachers: the picked class pins the year the students list loads for, so
+  // a taught-year class outside the top-bar year still gets its roster.
+  // Admins keep the top-bar year.
+  const hookYear = isTeacher && pickedSection ? pickedSection.year_num : selectedYear;
+
+  const { students: yearStudents, loading: stuLoading } = useStudents({ year: hookYear });
   const { classSections, loading: sectionsLoading } = useClassSections({ year: selectedYear });
 
   // class_section_id -> name lookup (used to label records and filter dropdown).
@@ -91,7 +166,8 @@ export default function Reports() {
     return m;
   }, [classSections]);
 
-  // student_id -> student lookup (covers selected-year students only).
+  // student_id -> student lookup (covers the hook's year only: the top-bar
+  // year, or the picked class's year for a teacher).
   const studentsById = useMemo(() => {
     const m = {};
     (yearStudents || []).forEach(s => { if (s && s.id) m[s.id] = s; });
@@ -109,53 +185,65 @@ export default function Reports() {
   }, [records, selectedYear]);
 
   // ---------- View scope (My Classes vs All School) -----------------------
-  // Admins always see all-school data; teachers default to their homeroom(s)
-  // and can opt in to all-school via a toggle. Mirrors Dashboard.jsx.
-  const { profile } = useAuth();
-  const role = profile?.role;
-  const isTeacher = role === 'teacher';
+  // A teacher is scoped to one picked class (homeroom by default, see the
+  // picker beside the range tabs); without a homeroom, the page shows the
+  // no-class message. profile/isTeacher are hoisted above the data hooks.
 
+  // Homeroom probe (no-class-state logic, unchanged): the class-section list
+  // for the top-bar year, filtered to the signed-in teacher's homeroom rows.
+  // This decides hasHomeroom and the no-class state only; the data itself
+  // follows the picked class (see scopedRecords below).
   // null == "no client-side filter" (admin / non-teacher).
   // [] (empty array) == teacher with no homeroom assignment.
-  const myClassSectionIds = useMemo(() => {
+  const homeroomSectionIds = useMemo(() => {
     if (!isTeacher || !profile?.id) return null;
     return (classSections || [])
       .filter(s => s.homeroom_teacher_id === profile.id)
       .map(s => s.id);
   }, [classSections, isTeacher, profile]);
 
-  const hasHomeroom = Array.isArray(myClassSectionIds) && myClassSectionIds.length > 0;
+  const hasHomeroom = Array.isArray(homeroomSectionIds) && homeroomSectionIds.length > 0;
 
-  // Strict teacher scoping: teachers can only view reports for their assigned
-  // class. While the section list has not resolved yet, the empty list must not
-  // drop a homeroom teacher back to whole-school data, so pending counts as
-  // scoped. Once the list has loaded, a teacher with no homeroom still falls
-  // through to the school-wide view, exactly as before.
-  const scopeToMine = isTeacher && (hasHomeroom || sectionsLoading);
+  // Strict teacher scoping: teachers can only view reports for their picked
+  // class. While either section list (top-bar year, or the wider no-year list
+  // behind the picker) has not resolved yet, the empty lists must not drop a
+  // homeroom teacher back to whole-school data, so pending counts as scoped.
+  // Once the lists have loaded, a teacher with no homeroom gets the no-class
+  // message instead of any attendance data.
+  const scopeToMine = isTeacher && (hasHomeroom || sectionsLoading || widerLoading);
 
-  // Page loading gate. For teachers it also waits on the class-section query
-  // that decides their scope: while it runs, every panel below keeps its
-  // loading state (dashes/skeletons) instead of flashing whole-school numbers,
-  // and the export buttons stay blocked. Admins are unaffected.
-  const loading = attLoading || stuLoading || (isTeacher && sectionsLoading);
-  const myClasses = useMemo(() => {
-    if (!profile?.id) return [];
-    return classSections.filter(s => s.homeroom_teacher_id === profile.id);
-  }, [classSections, profile]);
-  const assignedClassLabel = myClasses.map(c => `Year ${c.year_num} ${c.name}`).join(', ');
+  // Teacher with no homeroom class once the section list has loaded: there is
+  // nothing to report on, so the page shows the no-class message and none of
+  // the stats, charts, table, lists or export buttons.
+  const noHomeroom = isTeacher && !sectionsLoading && !hasHomeroom;
 
-  // Scoped: teacher's homerooms only when scopeToMine; otherwise pass-through.
+  // Page loading gate. For teachers it also waits on both class-section
+  // queries that decide their scope and pick: while they run, every panel
+  // below keeps its loading state (dashes/skeletons) instead of flashing
+  // whole-school or wrong-class numbers, and the export buttons stay
+  // blocked. A failed wider-list query keeps the same hold, so the teacher
+  // never sees zero-filled panels for an unresolved pick. Admins are
+  // unaffected.
+  const loading = attLoading || stuLoading || (isTeacher && (sectionsLoading || widerLoading || widerError));
+
+  // Scoped: the teacher's picked class only when scopeToMine (the pick is the
+  // homeroom by default); otherwise pass-through. Records come straight from
+  // the RLS-scoped attendance list filtered by class: the picked class carries
+  // its own year, so the top-bar year must not narrow it further. While the
+  // pick has not resolved, an empty set keeps any number from flashing.
   const scopedRecords = useMemo(() => {
     if (!scopeToMine) return yearRecords;
-    const allow = new Set(myClassSectionIds);
-    return yearRecords.filter(r => allow.has(r.student?.class_section_id));
-  }, [yearRecords, myClassSectionIds, scopeToMine]);
+    if (pickedClassId == null) return [];
+    const allow = new Set([pickedClassId]);
+    return (records || []).filter(r => allow.has(r.student?.class_section_id));
+  }, [records, yearRecords, pickedClassId, scopeToMine]);
 
   const scopedStudents = useMemo(() => {
     if (!scopeToMine) return yearStudents || [];
-    const allow = new Set(myClassSectionIds);
+    if (pickedClassId == null) return [];
+    const allow = new Set([pickedClassId]);
     return (yearStudents || []).filter(s => allow.has(s.class_section_id));
-  }, [yearStudents, myClassSectionIds, scopeToMine]);
+  }, [yearStudents, pickedClassId, scopeToMine]);
 
   // Per-student attendance rate over the loaded range, via the shared utility
   // ((present + late) / total). Students with no records stay out of the map.
@@ -397,15 +485,14 @@ export default function Reports() {
   // different years stay separate filters. Hook-loaded sections only. When
   // the sections query fails or returns nothing, the dropdown stays honestly
   // empty (just "All Classes") instead of falling back to static mock names.
-  // When the teacher is scoped to their homerooms, only list those.
+  // Admin-only: the teacher's table select offers just the picked class
+  // (driven by the picker beside the range tabs), so no list is needed here.
   const classList = useMemo(() => {
-    const sectionsForList = scopeToMine
-      ? (classSections || []).filter(cs => myClassSectionIds.includes(cs.id))
-      : (classSections || []);
-    return sectionsForList
+    if (isTeacher) return [];
+    return (classSections || [])
       .filter(cs => cs && cs.id && cs.name)
       .map(cs => ({ id: cs.id, label: classSectionLabel(cs, selectedYear) }));
-  }, [classSections, scopeToMine, myClassSectionIds, selectedYear]);
+  }, [classSections, isTeacher, selectedYear]);
 
   // Class filter as actually applied: a previously chosen class that falls
   // outside the current list (scope or year change) filters as "all" instead
@@ -448,7 +535,7 @@ export default function Reports() {
   // Flatten the in-scope records (whole date range) into the shape the
   // export buttons want. Keep this separate from `detailedRows` because that
   // memo is "today only" for the on-screen table.
-  // When the teacher is scoped to their homerooms, exports only carry those rows.
+  // When the teacher is scoped, exports carry the picked class's rows only.
   const exportRows = useMemo(() => {
     return scopedRecords.map(r => {
       const stu = studentsById[r.student_id] || r.student || {};
@@ -540,7 +627,10 @@ export default function Reports() {
     doc.text(`Date Range: ${fromDate}  to  ${toDate}`, marginX, 68);
     const yearLabel = selectedYear ? `Year ${selectedYear}` : 'All Years';
     const scopeLabel = scopeToMine ? ' / My Homeroom' : '';
-    doc.text(`Filter: ${yearLabel}${scopeLabel}`, marginX, 84);
+    // Teachers: the picked class names the filter (the printed report carries
+    // exactly that class's rows). Admins keep the year and scope labels.
+    const filterLabel = isTeacher && pickedSection ? pickedLabel : `${yearLabel}${scopeLabel}`;
+    doc.text(`Filter: ${filterLabel}`, marginX, 84);
     doc.text(`Generated: ${new Date().toLocaleString()}`, pageWidth - marginX, 84, { align: 'right' });
 
     // Summary stats subheader
@@ -614,31 +704,34 @@ export default function Reports() {
           <h1>
             <span className="word k">Attendance</span>{' '}
             <span className="word b">Reports</span>
-            {/* F2: the badge mirrors the data actually shown. A teacher scoped
-                to their homerooms never sees the whole school, so the badge
-                says "My Classes" instead of the misleading "All Years". */}
-            {selectedYear
-              ? <span className="year-badge">Year {selectedYear}</span>
-              : scopeToMine
-                ? <span className="year-badge">My Classes</span>
-                : <span className="year-badge year-badge-all">All Years</span>}
+            {/* F2: the badge mirrors the data actually shown. A teacher sees
+                the picked class name and year (homeroom by default) instead
+                of the misleading whole-school labels. */}
+            {noHomeroom
+              ? <span className="year-badge">No class</span>
+              : isTeacher && pickedSection
+                ? <span className="year-badge">{pickedLabel}</span>
+                : selectedYear
+                  ? <span className="year-badge">Year {selectedYear}</span>
+                  : scopeToMine
+                    ? <span className="year-badge">My Classes</span>
+                    : <span className="year-badge year-badge-all">All Years</span>}
           </h1>
           <p className="reports-subtitle">
             {isTeacher && hasHomeroom
-              ? (myClasses.length > 1 ? `Assigned Classes (${myClasses.length}): ${assignedClassLabel}` : `Assigned Class: ${assignedClassLabel}`)
+              ? (pickedSection ? `Class: ${pickedLabel}` : '')
               : (isTeacher
-                ? (sectionsLoading ? '' : 'No class assigned — please contact admin')
+                ? (sectionsLoading ? '' : 'Attendance reports')
                 : 'Showing all classes')}
           </p>
-          {isTeacher && !hasHomeroom && !sectionsLoading && (
-            <p className="scope-note">You are not assigned to any class in the database. Please contact an administrator.</p>
-          )}
         </div>
-        <div className="report-flex-gap-8 reports-actions no-print">
-          <button className="btn btn-yellow" onClick={handlePrint}><Printer size={16} /> Print</button>
-          <button className="btn btn-outline" onClick={handleExportCsv}><Download size={16} /> CSV</button>
-          <button className="btn btn-primary" onClick={handleExportPdf}><Download size={16} /> PDF</button>
-        </div>
+        {!noHomeroom && (
+          <div className="report-flex-gap-8 reports-actions no-print">
+            <button className="btn btn-yellow" onClick={handlePrint}><Printer size={16} /> Print</button>
+            <button className="btn btn-outline" onClick={handleExportCsv}><Download size={16} /> CSV</button>
+            <button className="btn btn-primary" onClick={handleExportPdf}><Download size={16} /> PDF</button>
+          </div>
+        )}
       </div>
 
       {attError ? (
@@ -648,7 +741,21 @@ export default function Reports() {
         </div>
       ) : null}
 
+      {/* No homeroom: nothing to report on yet, so the page shows the
+          no-class message instead of any attendance data. */}
+      {noHomeroom && (
+        <div className="card report-mb-24">
+          <span className="tape tl" />
+          <div className="reports-empty">
+            No class is assigned to you yet. Attendance reports appear here once the administrator assigns you a homeroom class.
+            <br />
+            You can still mark attendance for a class from Manual Attendance.
+          </div>
+        </div>
+      )}
+
       {/* STATS */}
+      {!noHomeroom && (
       <div className="grid-4 report-mb-24">
         <div className="stat-card s-green tilt-l">
           <span className="tape tl" />
@@ -669,8 +776,10 @@ export default function Reports() {
           <div className="stat-info"><h3>{loading ? '—' : schoolDays}</h3><p>{schoolDays === 1 ? 'School Day' : 'School Days'}</p></div>
         </div>
       </div>
+      )}
 
       {/* DATE RANGE */}
+      {!noHomeroom && (
       <div className="card report-mb-24 daterange-card no-print">
         <span className="tape tl" />
         <div className="date-range-tabs">
@@ -683,15 +792,34 @@ export default function Reports() {
               This {r.charAt(0).toUpperCase() + r.slice(1)}
             </button>
           ))}
+          {/* Class picker (teacher only, more than one class in the wider
+              rule): the homeroom first, then the rest, as the Students page
+              names them. Everything below follows this pick. */}
+          {isTeacher && pickerSections.length > 1 && (
+            <select
+              className="search-input report-class-select no-print"
+              aria-label="Pick the class this report shows"
+              value={pickedClassId || ''}
+              onChange={e => handlePickClass(e.target.value)}
+            >
+              {pickerSections.map(s => (
+                <option key={s.id} value={s.id}>{`Year ${s.year_num} ${s.name}`}</option>
+              ))}
+            </select>
+          )}
           <div className="report-flex-gap-8-ml-auto">
             <input type="date" className="search-input report-date-input" value={fromDate} readOnly />
             <input type="date" className="search-input report-date-input" value={toDate} readOnly />
           </div>
         </div>
       </div>
-      <p className="report-caption print-only">Range: {dateRange === 'week' ? 'This Week' : dateRange === 'month' ? 'This Month' : 'This Term'}, {formatLongDate(fromDate)} to {formatLongDate(toDate)}</p>
+      )}
+      {!noHomeroom && (
+      <p className="report-caption print-only">Range: {dateRange === 'week' ? 'This Week' : dateRange === 'month' ? 'This Month' : 'This Term'}, {formatLongDate(fromDate)} to {formatLongDate(toDate)}{isTeacher && pickedSection ? `, Class: ${pickedLabel}` : ''}</p>
+      )}
 
       {/* WEEKLY + MONTHLY CHARTS */}
+      {!noHomeroom && (
       <div className="grid-2 report-mb-24">
         <div className="card chart-card tilt-l">
           <span className="tape tl" />
@@ -742,8 +870,10 @@ export default function Reports() {
           )}
         </div>
       </div>
+      )}
 
       {/* PIE + CLASS COMPARISON */}
+      {!noHomeroom && (
       <div className="grid-2 report-mb-24">
         <div className="card chart-card tilt-r">
           <span className="tape tl" />
@@ -799,8 +929,10 @@ export default function Reports() {
           )}
         </div>
       </div>
+      )}
 
       {/* DETAILED TABLE */}
+      {!noHomeroom && (
       <div className="card report-mb-24 table-card">
         <span className="tape tl" />
         <div className="card-header chart-head">
@@ -808,10 +940,18 @@ export default function Reports() {
             <h2>Detailed Records</h2>
             <p className="report-caption">Today's records only</p>
           </div>
-          <select className="search-input report-class-select no-print" value={activeFilterClass} onChange={e => setFilterClass(e.target.value)}>
-            <option value="all">All Classes</option>
-            {classList.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
-          </select>
+          {/* Teacher: the select offers only the picked class (driven by the
+              picker beside the range tabs). Admin: the year's class list. */}
+          {isTeacher ? (
+            <select className="search-input report-class-select no-print" value={pickedClassId || ''} onChange={e => setFilterClass(e.target.value)}>
+              {pickedClassId && <option value={pickedClassId}>{pickedLabel}</option>}
+            </select>
+          ) : (
+            <select className="search-input report-class-select no-print" value={activeFilterClass} onChange={e => setFilterClass(e.target.value)}>
+              <option value="all">All Classes</option>
+              {classList.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          )}
         </div>
         <table className="screen-only-table">
           <thead>
@@ -842,8 +982,10 @@ export default function Reports() {
         </table>
         <p className="report-caption print-only">Today's records: {filteredAttendance.length} of {detailedRows.length}</p>
       </div>
+      )}
 
       {/* MOST ABSENT + PERFECT */}
+      {!noHomeroom && (
       <div className="grid-2 report-list-grid">
         <div className="card list-card list-attention">
           <span className="tape tl" />
@@ -906,6 +1048,7 @@ export default function Reports() {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }
