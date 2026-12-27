@@ -21,6 +21,10 @@
  *   allowsFeelingReadings(consent, currentVersion): the pure rule: true only
  *                           for an existing yes whose policy_version equals the
  *                           current version. No DB, no cache.
+ *   feelingsAllowedFor(detections, { timeoutMs }): the student_uuid values of
+ *                           one attendance payload whose consent allows feeling
+ *                           readings now, for the live picture. Never throws,
+ *                           bounded in time, leaves out anything unconfirmed.
  *   resetCaches()        : tests only: drop both caches.
  *
  * Result shape: both async lookups return { version } / { consent } on
@@ -122,10 +126,62 @@ function allowsFeelingReadings(consent, currentVersion) {
   return consent.policy_version === currentVersion;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FEELINGS_ALLOWED_TIMEOUT_MS = 2000;
+
+// Which student_uuid values in this payload may have a feeling shown on the
+// live picture. The camera service matches the answer against what it sent, so
+// ids are returned exactly as received; the lookup uses the trimmed lower-case
+// form, which is students.id (a payload UUID is authoritative everywhere in
+// server.js, never re-matched by name). Detections without a valid UUID are
+// left out: they have no id to answer with. When the time limit passes, only
+// the ids already confirmed are returned; late lookups still fill the caches.
+async function feelingsAllowedFor(detections, { timeoutMs = FEELINGS_ALLOWED_TIMEOUT_MS } = {}) {
+  let timer;
+  try {
+    const sentIds = new Map(); // id exactly as sent -> students.id
+    for (const det of Array.isArray(detections) ? detections : []) {
+      const sent = det?.student_uuid;
+      if (typeof sent !== 'string') continue;
+      const studentId = sent.trim().toLowerCase();
+      if (UUID_RE.test(studentId)) sentIds.set(sent, studentId);
+    }
+    if (sentIds.size === 0) return [];
+
+    const allowed = new Set(); // students.id values confirmed so far
+    let failure = null;
+    const versionLookup = getCurrentBiometricVersion();
+    const lookups = [...new Set(sentIds.values())].map(async (studentId) => {
+      const [version, consent] = await Promise.all([versionLookup, getLatestConsent(studentId)]);
+      if (version.error || consent.error) {
+        failure = version.error || consent.error;
+      } else if (allowsFeelingReadings(consent.consent, version.version)) {
+        allowed.add(studentId);
+      }
+    });
+    const timeLimit = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        failure = `no answer within ${timeoutMs} ms`;
+        resolve();
+      }, timeoutMs);
+    });
+    await Promise.race([Promise.all(lookups), timeLimit]);
+    if (failure) {
+      console.warn('[feelings] consent not confirmed for every child, feelings stay hidden for the rest:', failure);
+    }
+    return [...sentIds.keys()].filter((sent) => allowed.has(sentIds.get(sent)));
+  } catch (e) {
+    console.warn('[feelings] consent check failed, feelings stay hidden:', e?.message || e);
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Tests only: drop both caches so a test always starts from the database.
 function resetCaches() {
   versionCache = { value: null, error: null, fetchedAt: 0 };
   consentCache.clear();
 }
 
-module.exports = { init, getCurrentBiometricVersion, getLatestConsent, allowsFeelingReadings, resetCaches };
+module.exports = { init, getCurrentBiometricVersion, getLatestConsent, allowsFeelingReadings, feelingsAllowedFor, resetCaches };

@@ -9,6 +9,7 @@ Run from ai-service/edge:
 
 import importlib.util
 import sys
+import time
 import types
 import unittest
 from pathlib import Path
@@ -40,10 +41,17 @@ _spec.loader.exec_module(fr)
 def entry(name="Ali", emotion=None, state=None, looking_away=False):
     """A results entry with the fields ai_worker_loop fills in."""
     return {"name": name, "emotion": emotion, "engagement_state": state,
-            "looking_away": looking_away}
+            "looking_away": looking_away, "student_uuid": f"uuid-{name}"}
 
 
 class TestEngagementCounts(unittest.TestCase):
+    def setUp(self):
+        # Every parent allows feeling readings here, Unknown's uuid included;
+        # test_feelings_permission.py covers the faces without permission.
+        uuids = [f"uuid-{n}" for n in ("Ali", "Abu", "Siti", fr.UNKNOWN_LABEL)]
+        fr.note_feelings_reply([{"student_uuid": u} for u in uuids],
+                               {"feelings_allowed": uuids}, time.monotonic())
+
     def test_empty(self):
         self.assertEqual(fr.engagement_counts([]), (0, 0))
 

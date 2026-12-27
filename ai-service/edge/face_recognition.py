@@ -536,14 +536,15 @@ def engagement_color(engagement_state):
 def engagement_counts(entries):
     """(engaged, total) for the HUD's "Engaged: x/y" line.
 
-    Only recognized faces count. A face is in the total when it has an
+    Only recognized faces whose parent currently allows feeling readings
+    count (see feelings_allowed). A face is in the total when it has an
     engagement_state (an emotion reading or the looking-away rule); faces
     with none (brief head turn, unsure emotion) are left out, matching the
     server, which records no sample for them. 'attentive' counts as engaged.
     """
     engaged = total = 0
     for entry in entries:
-        if entry.get("name") == UNKNOWN_LABEL:
+        if not feelings_allowed(entry):
             continue
         state = entry.get("engagement_state")
         if state is None:
@@ -1213,22 +1214,77 @@ def payload_row(r):
     }
 
 
+# ── Parental permission for feeling readings (live picture and console) ──────
+# Each good /api/attendance reply lists, in "feelings_allowed", the sent
+# student_uuids whose parent allows feeling readings right now. Without a
+# fresh confirmation nothing about feeling or attention is shown.
+# 30 seconds is three SEND_INTERVALs: one failed post (up to 5 s of timeout)
+# does not make the labels flicker, a dead server hides them soon after.
+FEELINGS_PERMISSION_TTL = 30.0
+# Held only for dictionary reads and writes, never during a network call.
+_feelings_lock = threading.Lock()
+_feelings_permission = {}  # student_uuid -> (time.monotonic() of the post, allowed)
+
+
+def note_feelings_reply(sent_rows, reply, asked_at):
+    """Record the server's answer for every student_uuid in one good post.
+
+    A sent uuid that the reply does not list loses permission at once. A
+    missing or malformed list allows nobody. The time kept is the moment the
+    post started, so a slow reply never extends permission or overrules the
+    answer to a later post.
+    """
+    listed = reply.get("feelings_allowed") if isinstance(reply, dict) else None
+    allowed = ({u for u in listed if isinstance(u, str)}
+               if isinstance(listed, list) else set())
+    with _feelings_lock:
+        for row in sent_rows:
+            student_uuid = row.get("student_uuid")
+            if not student_uuid:
+                continue
+            previous = _feelings_permission.get(student_uuid)
+            if previous is None or previous[0] <= asked_at:
+                _feelings_permission[student_uuid] = (asked_at, student_uuid in allowed)
+
+
+def feelings_allowed(entry, now_monotonic=None):
+    """True when this face's feeling and attention may be shown right now."""
+    student_uuid = entry.get("student_uuid")
+    if not student_uuid or entry.get("name") == UNKNOWN_LABEL:
+        return False
+    if now_monotonic is None:
+        now_monotonic = time.monotonic()
+    with _feelings_lock:
+        confirmed_at, allowed = _feelings_permission.get(student_uuid, (0.0, False))
+    return allowed and now_monotonic - confirmed_at < FEELINGS_PERMISSION_TTL
+
+
 def send_to_dashboard(recognized_list):
-    """Send recognized student data to the local web dashboard."""
+    """Send recognized student data to the local web dashboard.
+
+    Runs on its own short-lived thread (see run_display_loop), so a slow
+    server never freezes the picture.
+    """
     payload = {
         "timestamp": datetime.datetime.now().isoformat(),
         "classroom_id": CLASSROOM_LABEL,
         "detections": recognized_list
     }
+    asked_at = time.monotonic()
     try:
         response = requests.post(
             API_URL, json=payload, timeout=5,
             headers={'X-API-Key': AI_BRIDGE_KEY}
         )
         if response.status_code == 200:
-            data = response.json()
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            note_feelings_reply(recognized_list, data, asked_at)
+            total = data.get('totalPresent', '?') if isinstance(data, dict) else '?'
             print(f"[DASHBOARD] Sent {len(recognized_list)} student(s) -> "
-                  f"Total present: {data.get('totalPresent', '?')}")
+                  f"Total present: {total}")
         else:
             print(f"[DASHBOARD] Server error: {response.status_code}")
     except requests.exceptions.ConnectionError:
@@ -1419,9 +1475,12 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event,
             annotation_cache[:] = results
 
         if now - last_log_time >= 5.0:
-            emotions = [r["emotion"] for r in results if r["emotion"]]
-            away = sum(1 for r in results if r["looking_away"])
-            unsure = sum(1 for r in results if r["emotion_unsure"])
+            # The display thread prints the names of the same faces, so only
+            # faces with permission may appear in these three fields.
+            shown = [r for r in results if feelings_allowed(r)]
+            emotions = [r["emotion"] for r in shown if r["emotion"]]
+            away = sum(1 for r in shown if r["looking_away"])
+            unsure = sum(1 for r in shown if r["emotion_unsure"])
             raw = (f"{min(raw_scores_log):.2f}-{max(raw_scores_log):.2f}"
                    if raw_scores_log else "-")
             print(f"[AI] Faces: {len(results)} | Recognized: {recognized_count} | "
@@ -1460,6 +1519,8 @@ def draw_face_result(frame, entry):
     Box color encodes engagement: green = attentive, red = disengaged,
     gray = no emotion attached (model missing, unsure reading, or a brief
     head turn). A face turned for most of LOOK_AWAY_WINDOW is red: not focused.
+    Without current parental permission (checked here, on every draw), and for
+    Unknown faces, the box is gray and no feeling or attention text is drawn.
     """
     bbox = np.asarray(entry["bbox"])
     x1, y1, x2, y2 = bbox.astype(int)
@@ -1471,7 +1532,8 @@ def draw_face_result(frame, entry):
     emotion = entry.get("emotion")
     emotion_conf = entry.get("emotion_confidence")
 
-    color = engagement_color(entry.get("engagement_state"))
+    may_show = feelings_allowed(entry)
+    color = engagement_color(entry.get("engagement_state") if may_show else None)
 
     # Draw bounding box
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
@@ -1487,7 +1549,9 @@ def draw_face_result(frame, entry):
 
     # Similarity score below box, with the emotion label next to it
     below = f"Sim: {score:.2f} | Det: {det_score:.2f}"
-    if entry.get("looking_away"):
+    if not may_show:
+        pass  # name and scores only
+    elif entry.get("looking_away"):
         below += " | NOT FOCUSED: looking away"
     elif emotion:
         conf_text = f" ({emotion_conf:.2f})" if emotion_conf is not None else ""
@@ -1506,7 +1570,8 @@ def draw_hud(frame, fps, face_count, recognized_count, engaged_count,
     """Draw heads-up display with live stats (no desktop key hints).
 
     Engaged: P/Q where P = recognized faces currently 'attentive' and
-    Q = recognized faces that have an emotion label at all.
+    Q = recognized faces with an engagement state; both leave out faces
+    without permission for feeling readings (see engagement_counts).
     """
     h, w = frame.shape[:2]
 
@@ -1562,6 +1627,12 @@ def run_display_loop(cap, reader, stop_event, camera_source, args, db_holder,
     last_new_frame_at = time.monotonic()
     failure_printed = False
     feed_metrics = FeedMetrics()
+    send_thread = None  # the dashboard post in flight, if any
+    # Standby reopens the camera in the same process: drop the last picture of
+    # the previous run, whose labels may no longer be permitted.
+    with _latest_lock:
+        globals()['_latest_jpeg'] = None
+        globals()['_latest_captured_at'] = None
     while True:
         if _shutdown_requested.is_set():
             print("[INFO] Stop asked by the back end: releasing the camera.")
@@ -1676,7 +1747,9 @@ def run_display_loop(cap, reader, stop_event, camera_source, args, db_holder,
         feed_metrics.feed(read_at, time.time(), brightness, best=best_match)
 
         # ── Send to Dashboard (every SEND_INTERVAL seconds) ──
-        if time.time() - last_send_time >= SEND_INTERVAL:
+        # One post at a time: while one is still running, the next waits.
+        if (time.time() - last_send_time >= SEND_INTERVAL
+                and (send_thread is None or not send_thread.is_alive())):
             recognized_students = [payload_row(r) for r in results
                                    if r["name"] != UNKNOWN_LABEL]
 
@@ -1692,7 +1765,11 @@ def run_display_loop(cap, reader, stop_event, camera_source, args, db_holder,
 
             payload_rows = recognized_students + absent_rows
             if payload_rows:
-                send_to_dashboard(payload_rows)
+                # Not a daemon: a post in flight at the end still completes.
+                send_thread = threading.Thread(
+                    target=send_to_dashboard, args=(payload_rows,),
+                    name="prism-dashboard-post")
+                send_thread.start()
             last_send_time = time.time()
 
         # ── FPS Calculation ──

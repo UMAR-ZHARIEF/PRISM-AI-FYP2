@@ -1579,16 +1579,11 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
     freshDetections.push({ det, status, now });
   }
 
-  // ── Respond to Python immediately ────────────────────────────────────────
-  // Existing response shape preserved — Python logs `totalPresent` from this.
-  res.json({
-    success: true,
-    message: `Processed ${detections.length} detection(s)`,
-    totalPresent: presentToday.size,
-  });
+  const totalPresent = presentToday.size;
 
   // ── Persist to Supabase (fire-and-forget) ────────────────────────────────────
-  // Runs AFTER the response is sent so the Python POST returns fast. A failure
+  // Detached, so it neither delays the response nor waits for the feeling
+  // consent check made for the response below. A failure
   // here only logs — it never crashes the response or the in-memory store.
   // NEG-1: the "nothing fresh to mark" early return used to live HERE, at
   // handler level, which silently dropped the engagement capture below: after
@@ -1837,6 +1832,20 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
       }
     }
   })();
+
+  // ── Respond to Python ────────────────────────────────────────────────────
+  // Python logs `totalPresent` from this. feelings_allowed lists the
+  // student_uuid values of this request whose parent's consent allows feeling
+  // readings now; the live picture shows a feeling for those children only.
+  // The check never throws, waits 2 seconds at most (Python gives up after 5)
+  // and is normally answered from the 60-second consent cache.
+  const feelingsAllowed = await feelingConsent.feelingsAllowedFor(detections);
+  res.json({
+    success: true,
+    message: `Processed ${detections.length} detection(s)`,
+    totalPresent,
+    feelings_allowed: feelingsAllowed,
+  });
 
   // ── Engagement capture (fire-and-forget) ────────────────────────────
   // Runs on EVERY tick, not just first sightings: session percentages are
