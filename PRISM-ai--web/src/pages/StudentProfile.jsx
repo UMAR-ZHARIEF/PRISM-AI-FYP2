@@ -38,9 +38,9 @@ function genderLabel(value) {
   return '—';
 }
 
-// Short axis tick label for a trend day: "5 Mar" style, matching the en-GB
-// date usage elsewhere in the app. Unparseable dates fall back to the raw ISO
-// string so the axis never renders empty slots.
+// Short day label: "5 Mar" style, matching the en-GB date usage elsewhere in
+// the app. Used by the trend chart axis and the "Low engagement" tag.
+// Unparseable dates fall back to the raw ISO string so nothing renders empty.
 function shortDayLabel(iso) {
   const d = new Date(`${iso}T00:00:00`);
   if (Number.isNaN(d.getTime())) return iso;
@@ -228,8 +228,9 @@ export default function StudentProfile() {
       // so scale to a 0-100 percent before the >= 50 checks below.
       const pct = raw == null ? null : Math.round(Number(String(raw).replace('%', '')) * 100);
       byDate.set(key, {
+        date: key,
         pct: Number.isNaN(pct) ? null : pct,
-        atRisk: Boolean(row.at_risk ?? row.atRisk),
+        lowEngagement: Boolean(row.at_risk ?? row.atRisk),
       });
     });
 
@@ -243,17 +244,21 @@ export default function StudentProfile() {
     const avg = withPct.length
       ? Math.round(withPct.reduce(function sum(acc, e) { return acc + e.pct; }, 0) / withPct.length)
       : null;
-    // "Currently at risk" = the most recent day with a score flagged at_risk.
-    const atRisk = withPct.length > 0 ? withPct[withPct.length - 1].atRisk : false;
+    // The same-day at_risk flag covers one day only, so it is shown as "Low
+    // engagement" with its date, never as "At-risk" (see atRiskVerdict below).
+    // Rows arrive in date order, so the last one is the latest day with data.
+    const latestDay = withPct[withPct.length - 1];
+    const lowEngagementDate = latestDay?.lowEngagement ? latestDay.date : null;
 
-    return { days, avg, atRisk, hasData: byDate.size > 0 };
+    return { days, avg, lowEngagementDate, hasData: byDate.size > 0 };
   }, [engagementRows]);
 
   // ── Risk band + disengagement trend (Express bridge, staff-only) ──
   // The 30-day strip above still reads engagement_summaries directly; the
-  // chip and the chart below use GET /api/engagement/trends instead. The
-  // trend is optional decoration: while it loads or if the bridge is down,
-  // the section shows only the strip, never an error block.
+  // At-risk answer, the band chip and the chart below use
+  // GET /api/engagement/trends instead. While it loads or if the bridge is
+  // down, At-risk shows "—" and the chip and chart are left out, never an
+  // error block.
   const {
     days: trendDays,
     latest: latestRisk,
@@ -269,6 +274,13 @@ export default function StudentProfile() {
   const bandKey = latestRisk && Object.prototype.hasOwnProperty.call(RISK_BAND_LABELS, latestRisk.band)
     ? latestRisk.band
     : null;
+  // ONE at-risk rule (same as Dashboard and Engagement): at risk = the
+  // two-week band is High. null = unknown. With fewer than 3 days of data, or
+  // readings hidden after consent was withdrawn, the bridge sends band 'low'
+  // with no score; that is "not enough history", not a No.
+  const atRiskVerdict = trendLoading || !bandKey || latestRisk.score == null
+    ? null
+    : bandKey === 'high';
 
   // Note composer state
   const [noteText, setNoteText] = useState('');
@@ -781,10 +793,19 @@ export default function StudentProfile() {
               </div>
               <div className="eng-strip-meta">
                 <span>Avg: <span className="mono">{engagement.avg == null ? '—' : `${engagement.avg}%`}</span> attentive</span>
-                <span>At-risk: {engagement.atRisk ? <span className="eng-risk-yes">Yes</span> : <span className="mono">No</span>}</span>
-                {bandKey && (
+                <span>
+                  At-risk: {atRiskVerdict
+                    ? <span className="eng-risk-yes">Yes</span>
+                    : <span className="mono">{atRiskVerdict === null ? '—' : 'No'}</span>}
+                </span>
+                {atRiskVerdict !== null && (
                   <span>
                     Band: <span className={`eng-risk-chip ${bandKey}`}>{RISK_BAND_LABELS[bandKey]}</span>
+                  </span>
+                )}
+                {engagement.lowEngagementDate && (
+                  <span className="badge badge-yellow">
+                    Low engagement: {shortDayLabel(engagement.lowEngagementDate)}
                   </span>
                 )}
               </div>
@@ -793,7 +814,7 @@ export default function StudentProfile() {
             <p className="eng-overview-empty">No engagement data yet</p>
           )}
           {/* Bridge-derived extras sit outside the strip ternary on purpose:
-              the chip needs the strip (it hangs next to the At-risk flag),
+              the chip needs the strip (it hangs next to the At-risk answer),
               but the reason sentence and the trend chart survive a strip with
               no client-side rows, and they never block the strip's loading. */}
           {!engagementLoading && bandKey && latestRisk.reason && (
