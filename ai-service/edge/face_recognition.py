@@ -312,6 +312,15 @@ EMOTION_MIN_SCORE = 0.30
 # student. A label needs EMOTION_MIN_VOTES readings to be shown at all.
 EMOTION_HISTORY = 4
 EMOTION_MIN_VOTES = 2
+# The retrained 4-class model (emotion_4class_v1.onnx) scores far above 0.30 on
+# almost every face, so the values above filter nothing for it. Tuned
+# 2026-12-21 on held-out FER2013/FER+ faces, not yet on the classroom camera:
+# 0.70 + 3 of 4 votes cut faces whose shown label changed from 20% to 2.5%
+# and kept a label on ~80% of readings. EmotionEngine picks the pair that
+# matches the loaded model (see emotion_settings_for).
+EMOTION_4CLASS_LABELS = {"focused", "happy", "upset", "worried"}
+EMOTION_4CLASS_MIN_SCORE = 0.70
+EMOTION_4CLASS_MIN_VOTES = 3
 # Looking-away rule (project decision 2026-12-04): a brief turn is ignored
 # (no emotion, gray box), but a face turned for more than LOOK_AWAY_FRACTION
 # of the last LOOK_AWAY_WINDOW seconds is NOT FOCUSED: red box, and sampled
@@ -326,9 +335,12 @@ LOOK_AWAY_MIN_HISTORY = 5.0
 TRACK_IOU_MIN = 0.3
 TRACK_MAX_AGE = 3.0
 
-# ONNX export of the YOLOv8 emotion detector (built from best_v2.pt by the
-# model-export lane; best_v2.pt lives next to this script).
-EMOTION_MODEL_PATH = Path(__file__).parent / "best_v2.onnx"
+# Default emotion model: the retrained 4-class YOLOv8n (focused, happy, upset,
+# worried), round 33 of ai-service/training/retrain_emotion_4class.ipynb,
+# switched in 2026-12-24. It replaced the old 10-class best_v2.onnx, which was
+# removed from the repo (still in git history). The 10-class settings below are
+# kept so an older 10-class file can still be passed with --emotion-model.
+EMOTION_MODEL_PATH = Path(__file__).parent / "emotion_4class_v1.onnx"
 
 # Class order verified from the best_v2.pt checkpoint ('names' dict in the
 # pickled train args): 10 classes, index 0..9. The ONNX file carries the same
@@ -343,8 +355,12 @@ FALLBACK_EMOTION_CLASSES = [
 # Emotion → classroom engagement mapping (case-insensitive), approved mapping:
 # attentive  = Neutral, Happy, Excited, Serious, Thinking
 # disengaged = Sad, Angry, Fear, Disgust, Worried
-ATTENTIVE_EMOTIONS = {"neutral", "happy", "excited", "serious", "thinking"}
-DISENGAGED_EMOTIONS = {"sad", "angry", "fear", "disgust", "worried"}
+# Labels of the retrained 4-class model (ai-service/training) are listed too,
+# so either model file can be loaded: focused, happy | upset, worried.
+ATTENTIVE_EMOTIONS = {"neutral", "happy", "excited", "serious", "thinking",
+                      "focused"}
+DISENGAGED_EMOTIONS = {"sad", "angry", "fear", "disgust", "worried",
+                       "upset"}
 
 # CUDA-only VRAM ceilings (bytes) for onnxruntime session arenas. DirectML has
 # no memory-cap provider option — see gpu_provider_options().
@@ -389,6 +405,13 @@ def is_head_turned(kps, max_ratio=HEAD_TURN_MAX):
     """True when the face is turned too far for a trustworthy emotion read."""
     ratio = head_turn_ratio(kps)
     return ratio is not None and ratio > max_ratio
+
+
+def emotion_settings_for(classes):
+    """(min_score, min_votes) for a model with these class names."""
+    if {str(c).strip().lower() for c in classes} == EMOTION_4CLASS_LABELS:
+        return EMOTION_4CLASS_MIN_SCORE, EMOTION_4CLASS_MIN_VOTES
+    return EMOTION_MIN_SCORE, EMOTION_MIN_VOTES
 
 
 def smooth_emotion(history, min_votes=EMOTION_MIN_VOTES):
@@ -720,6 +743,10 @@ class EmotionEngine:
     detection — once per EMOTION_INTERVAL seconds in the AI worker thread.
     """
 
+    # Unsure-gate and voting values; __init__ switches them for the 4-class model.
+    min_score = EMOTION_MIN_SCORE
+    min_votes = EMOTION_MIN_VOTES
+
     def __init__(self, model_path, providers):
         import onnxruntime as ort
 
@@ -750,7 +777,9 @@ class EmotionEngine:
         self.input_size = size
 
         self.classes = read_onnx_class_names(self.session, FALLBACK_EMOTION_CLASSES)
-        print(f"[EMOTION] Ready — {len(self.classes)} classes, input {size}x{size}")
+        self.min_score, self.min_votes = emotion_settings_for(self.classes)
+        print(f"[EMOTION] Ready — {len(self.classes)} classes, input {size}x{size}, "
+              f"min score {self.min_score:.2f}, {self.min_votes} of {EMOTION_HISTORY} votes")
 
     def classify_face_detailed(self, face_crop):
         """Classify one cropped face region; (emotion, rel_conf, raw_score) or None.
@@ -798,20 +827,22 @@ class EmotionEngine:
         cls_id = int(anchor_scores.argmax())
         emotion = self.classes[cls_id]
 
-        # Compute relative confidence distribution among the 10 emotion classes
+        # Compute relative confidence distribution among the model's emotion classes
         s_sum = anchor_scores.sum()
         rel_conf = float(anchor_scores[cls_id] / s_sum) if s_sum > 0 else float(anchor_scores[cls_id])
         raw_score = float(anchor_scores[cls_id])
 
         return emotion, rel_conf, raw_score
 
-    def classify_face(self, face_crop, min_score=EMOTION_MIN_SCORE):
+    def classify_face(self, face_crop, min_score=None):
         """(emotion, confidence) for one face crop, or None when unsure.
 
         None means either no usable crop or a top class score below
-        min_score: the model is guessing, so no label is better than a
-        wrong one.
+        min_score (default: this model's min_score): the model is guessing,
+        so no label is better than a wrong one.
         """
+        if min_score is None:
+            min_score = self.min_score
         res = self.classify_face_detailed(face_crop)
         if res is None or res[2] < min_score:
             return None
@@ -1033,12 +1064,12 @@ ABSENCE_SYNTHETIC_THRESHOLD = 60.0  # seconds of continuous absence before rows 
 # from that. Longest-absent identities fill the budget first.
 ABSENCE_MAX_ROWS = 30
 
-# The 10 emotion labels the engine can emit (see FALLBACK_EMOTION_CLASSES),
+# Every emotion label a supported model can emit (10-class or 4-class),
 # compared lowercased ('neutral' is lowercase in the checkpoint). A
 # detection's emotion is remembered as an absent identity's last known
 # emotion only when it is one of these labels; anything else counts as "no
 # emotion this pass" and never overwrites a good stored label.
-VALID_EMOTION_LABELS = {c.strip().lower() for c in FALLBACK_EMOTION_CLASSES}
+VALID_EMOTION_LABELS = ATTENTIVE_EMOTIONS | DISENGAGED_EMOTIONS
 
 # Session-lifetime "last seen" map for the sustained-absence rule.
 # Key: student_uuid when the enrollment record has one, else the matched name
@@ -1072,7 +1103,7 @@ def note_identity_seen(full_name, student_uuid, emotion, now_monotonic=None):
     the whole reset mechanism of the 60-second rule: while a face keeps
     matching, last_seen keeps moving and no synthetic row can fire; the
     moment matching stops, last_seen stops moving and the absence starts
-    aging. `emotion` is stored only when it is one of the 10 valid labels,
+    aging. `emotion` is stored only when it is one of the valid labels,
     so an unclassified pass never erases the last known emotion.
     """
     if now_monotonic is None:
@@ -1114,7 +1145,7 @@ def build_absent_rows(seen_snapshot, now_monotonic,
     Rows are payload-only: they are appended to the dashboard payload and
     never to annotation_cache, so an absent identity can never appear in the
     live overlay or the MJPEG stream. emotion falls back to 'Neutral'
-    because the database CHECK constraint requires one of the 10 labels.
+    because the database CHECK constraint only allows known labels.
     """
     rows = []
     # Longest-absent first, so when the sanity cap bites it drops the
@@ -1336,11 +1367,11 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event,
                     res = None
                 if res is not None:
                     raw_scores_log.append(res[2])
-                # Below EMOTION_MIN_SCORE the reading is "unsure" (None):
+                # Below the model's min_score the reading is "unsure" (None):
                 # it still takes a slot in the history, so a run of unsure
                 # readings pushes an old label out.
                 track["emotions"].append(
-                    (res[0], res[1]) if res is not None and res[2] >= EMOTION_MIN_SCORE
+                    (res[0], res[1]) if res is not None and res[2] >= emotion_engine.min_score
                     else None)
             last_emotion_time = now
 
@@ -1352,7 +1383,9 @@ def ai_worker_loop(app_holder, emotion_engine, db_holder, threshold, stop_event,
                 continue
             if entry["head_turned"]:
                 continue  # brief turn: no label, gray box
-            smoothed = smooth_emotion(track["emotions"])
+            smoothed = smooth_emotion(
+                track["emotions"],
+                emotion_engine.min_votes if emotion_engine is not None else EMOTION_MIN_VOTES)
             if smoothed is None:
                 entry["emotion_unsure"] = any(h is None for h in track["emotions"])
                 continue
@@ -1970,7 +2003,7 @@ def build_arg_parser():
                         help="Port for the MJPEG live-stream HTTP server (default: 5174)")
     parser.add_argument("--emotion-model", type=str, default=str(EMOTION_MODEL_PATH),
                         help="Path to the YOLOv8 emotion ONNX model "
-                             "(default: best_v2.onnx next to this script)")
+                             "(default: emotion_4class_v1.onnx next to this script)")
     parser.add_argument("--classroom", type=str, default="CLASS_1A",
                         help="label stamped on outgoing detections; matches app_settings.classroom_label")
     parser.add_argument("--tiled", action="store_true",
