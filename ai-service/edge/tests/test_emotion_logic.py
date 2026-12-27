@@ -159,6 +159,45 @@ class TestClassifyFaceMinScore(unittest.TestCase):
         self.assertEqual(engine.classify_face(object(), min_score=0.1),
                          ("Happy", 0.5))
 
+    def test_default_follows_the_engine_min_score(self):
+        engine = self.make_engine(("happy", 0.5, 0.6))
+        engine.min_score = 0.70  # what __init__ sets for the 4-class model
+        self.assertIsNone(engine.classify_face(object()))
+        engine.min_score = 0.30
+        self.assertEqual(engine.classify_face(object()), ("happy", 0.5))
+
+
+# ── Per-model settings (emotion_settings_for) ──────────────────────────────
+
+class TestEmotionSettingsFor(unittest.TestCase):
+    def test_ten_class_model_keeps_the_old_values(self):
+        self.assertEqual(fr.emotion_settings_for(fr.FALLBACK_EMOTION_CLASSES),
+                         (0.30, 2))
+
+    def test_four_class_model_gets_its_own_values(self):
+        self.assertEqual(
+            fr.emotion_settings_for(["focused", "happy", "upset", "worried"]),
+            (0.70, 3))
+
+    def test_case_and_order_do_not_matter(self):
+        self.assertEqual(
+            fr.emotion_settings_for(["Worried", "UPSET", "Happy", "Focused"]),
+            (0.70, 3))
+
+    def test_partial_overlap_is_not_the_four_class_model(self):
+        self.assertEqual(fr.emotion_settings_for(["focused", "happy", "upset"]),
+                         (0.30, 2))
+
+
+@unittest.skipUnless((EDGE_DIR / "emotion_4class_v1.onnx").exists()
+                     and importlib.util.find_spec("onnxruntime"),
+                     "model files or onnxruntime not available")
+class TestEngineLoadsPerModelSettings(unittest.TestCase):
+    def test_4class_model_file(self):
+        cpu = ["CPUExecutionProvider"]
+        new = fr.EmotionEngine(EDGE_DIR / "emotion_4class_v1.onnx", cpu)
+        self.assertEqual((new.min_score, new.min_votes), (0.70, 3))
+
 
 # ── smooth_emotion ─────────────────────────────────────────────────────────
 
@@ -476,6 +515,17 @@ class TestEngagementStateFor(unittest.TestCase):
         self.assertIsNone(fr.engagement_state_for(None))
         self.assertIsNone(fr.engagement_state_for("Bored"))
 
+    def test_four_class_model_labels(self):
+        self.assertEqual(fr.engagement_state_for("focused"), "attentive")
+        self.assertEqual(fr.engagement_state_for("happy"), "attentive")
+        self.assertEqual(fr.engagement_state_for("upset"), "disengaged")
+        self.assertEqual(fr.engagement_state_for("worried"), "disengaged")
+
+    def test_both_models_labels_are_valid(self):
+        old = {c.lower() for c in fr.FALLBACK_EMOTION_CLASSES}
+        new = {"focused", "happy", "upset", "worried"}
+        self.assertEqual(fr.VALID_EMOTION_LABELS, old | new)
+
 
 # ── payload_row (what goes to POST /api/attendance per recognized face) ─────
 
@@ -534,3 +584,9 @@ class TestPayloadRow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDefaultModel(unittest.TestCase):
+    def test_default_is_the_4class_model(self):
+        self.assertEqual(fr.EMOTION_MODEL_PATH.name, "emotion_4class_v1.onnx")
+        self.assertTrue(fr.EMOTION_MODEL_PATH.exists())
