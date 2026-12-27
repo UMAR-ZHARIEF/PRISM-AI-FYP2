@@ -64,6 +64,19 @@ function groupRiskByClass(rows) {
     });
 }
 
+// What the At Risk column says for one pupil. band is the two-week band, or
+// null while the risk fetch is in flight or failed. The same-day flag comes
+// with the summary row, so it still shows when the band is unknown, and a
+// flagged pupil never reads as OK.
+function riskVerdictFor(summary, band) {
+  if (band === 'high') return 'risk';
+  if (summary.atRisk) return 'low-day';
+  return band === null ? 'unknown' : 'ok';
+}
+
+// Table order: At Risk first, then Low engagement, then everyone else.
+const VERDICT_ORDER = { risk: 0, 'low-day': 1, ok: 2, unknown: 2 };
+
 export default function Engagement() {
   const [date, setDate] = useState(() => isoDate(new Date()));
   const today = useMemo(() => isoDate(new Date()), []);
@@ -89,13 +102,14 @@ export default function Engagement() {
     return groupRiskByClass(risks);
   }, [risks]);
 
-  // ONE at-risk rule for the whole page: a pupil is at risk on the page
-  // when the Risk Overview band says High (the same rule the trend alerts
-  // use). The At-Risk Count card and the table column both read this map,
-  // so every at-risk number on the page answers the same question. The
-  // same-day at_risk flag on the summary rows is NOT used here: the
-  // class-average gate can un-flag that flag while the band still says
-  // High, which is exactly the contradiction this rule removes.
+  // ONE at-risk rule for the whole page: a pupil is At Risk when the
+  // two-week Risk Overview band says High (the same rule the trend alerts
+  // use). The At-Risk Count card and the "At Risk" badge in the table both
+  // follow it. The same-day at_risk flag on the summary rows never makes a
+  // pupil At Risk and is never counted: it covers one day only, and the
+  // class-average gate can clear it while the band still says High. The
+  // table shows it under its own name, "Low engagement", so a pupil the
+  // homeroom teacher was alerted about does not read as OK.
   const riskBandById = useMemo(function mapRiskBands() {
     const byId = new Map();
     risks.forEach(function putBand(r) { byId.set(r.id, r.band); });
@@ -109,11 +123,17 @@ export default function Engagement() {
     refreshRisk();
   }
 
-  const sorted = useMemo(function sortByName() {
-    return [...summaries].sort(function byName(a, b) {
-      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-    });
-  }, [summaries]);
+  const bandsKnown = !riskLoading && !riskError;
+  const sorted = useMemo(function sortByVerdictThenName() {
+    return summaries
+      .map(function addVerdict(s) {
+        return { ...s, verdict: riskVerdictFor(s, bandsKnown ? riskBandById.get(s.id) : null) };
+      })
+      .sort(function byVerdictThenName(a, b) {
+        return VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict]
+          || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      });
+  }, [summaries, riskBandById, bandsKnown]);
 
   return (
     <div className="engagement-page">
@@ -297,6 +317,10 @@ export default function Engagement() {
                  leaked `table { display: block }` hack made the table itself
                  the scroll container at phone width; the wrapper now does that
                  job at every viewport without depending on other pages' CSS. */
+              <>
+              <p className="eng-overview-label">
+                At Risk = the two-week trend is high. Low engagement = this day only.
+              </p>
               <div className="table-scroll">
               <table>
                 <thead>
@@ -315,14 +339,6 @@ export default function Engagement() {
                     const avatarColor = AVA_COLORS[i % AVA_COLORS.length];
                     const emotionKey = (s.dominantEmotion || '').toLowerCase();
                     const emotionTone = EMOTION_TONES[emotionKey] || 'k';
-                    // Same band rule as the At-Risk Count card: High means
-                    // At Risk, any other band means OK. While the risk
-                    // fetch is in flight or failed the verdict is unknown
-                    // and the cell stays neutral instead of claiming OK.
-                    const band = riskBandById.get(s.id);
-                    const riskVerdict = riskLoading || riskError
-                      ? 'unknown'
-                      : (band === 'high' ? 'risk' : 'ok');
                     return (
                       <tr key={s.id}>
                         <td>
@@ -353,11 +369,13 @@ export default function Engagement() {
                             : <span className="mono">—</span>}
                         </td>
                         <td>
-                          {riskVerdict === 'risk'
+                          {s.verdict === 'risk'
                             ? <span className="badge badge-absent">At Risk</span>
-                            : riskVerdict === 'ok'
-                              ? <span className="badge badge-present">OK</span>
-                              : <span className="mono">—</span>}
+                            : s.verdict === 'low-day'
+                              ? <span className="badge badge-yellow">Low&nbsp;engagement</span>
+                              : s.verdict === 'ok'
+                                ? <span className="badge badge-present">OK</span>
+                                : <span className="mono">—</span>}
                         </td>
                       </tr>
                     );
@@ -365,6 +383,7 @@ export default function Engagement() {
                 </tbody>
               </table>
               </div>
+              </>
             )}
           </div>
         </>
