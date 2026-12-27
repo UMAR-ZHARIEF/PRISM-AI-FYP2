@@ -128,8 +128,11 @@ and `0005` are each used by two files; run both, in alphabetical order:
     undone. Update and restart the server **before** running it.
 37. `0035_drop_unused_functions.sql` - drops four old helper functions that
     nothing uses any more. No data or access rules change. Needs `0006`.
+38. `0036_limit_teacher_class_ids.sql` - signed-in users can no longer look
+    up another teacher's classes. Teachers still get their own, and the
+    server still gets any teacher's. Needs `0032`.
 
-`0029` to `0035` have not been run on a real database yet.
+`0029` to `0036` have not been run on a real database yet.
 
 Running a file twice in a row is safe, but re-running an older file on
 its own is not: it can undo a newer one. If you re-run a file, re-run
