@@ -80,11 +80,12 @@ export default function ProtectedRoute({ children, requireRole }) {
   ]);
 
   // Signed in but the route needs a different role: warn before the bounce
-  // so the redirect to /login isn't silent.
+  // so the redirect to /login isn't silent. Without a profile the role is not
+  // the problem, and the card on /login explains what is.
   useEffect(() => {
-    if (loading || !session || !requireRole) return;
+    if (loading || !session || !profile || !requireRole) return;
     const allowed = Array.isArray(requireRole) ? requireRole : [requireRole];
-    const denied = !profile?.role || !allowed.includes(profile.role);
+    const denied = !profile.role || !allowed.includes(profile.role);
     if (!denied) {
       roleDeniedRef.current = false;
       return;

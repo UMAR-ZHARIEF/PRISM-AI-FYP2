@@ -25,9 +25,9 @@ export function useAuth() {
   return ctx;
 }
 
-// `failed` means we got no usable answer (network or server error), so the
-// caller learns nothing about the account. `failed: false` with a null profile
-// is a real answer: there is no row, or the account is deactivated.
+// Returns { status, profile }. 'failed' means we got no usable answer (network
+// or server error), so the caller learns nothing about the account. 'missing'
+// (no row) and 'deactivated' are real answers. Only 'ready' carries a profile.
 async function fetchProfile(userId) {
   try {
     const { data, error } = await supabase
@@ -35,16 +35,22 @@ async function fetchProfile(userId) {
       .select('*')
       .eq('id', userId)
       .maybeSingle();
-    if (error) return { failed: true, profile: null };
-    return { failed: false, profile: data?.is_active === false ? null : data };
+    if (error) return { status: 'failed', profile: null };
+    if (!data) return { status: 'missing', profile: null };
+    if (data.is_active === false) return { status: 'deactivated', profile: null };
+    return { status: 'ready', profile: data };
   } catch {
-    return { failed: true, profile: null };
+    return { status: 'failed', profile: null };
   }
 }
 
 export default function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
+  // What we know about the current user's profile: null (nothing yet), 'ready',
+  // 'missing', 'deactivated' or 'failed'. Login uses it to explain a session
+  // that has no profile. It only explains: access is decided by `profile`.
+  const [profileStatus, setProfileStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   // True while the profile for a just-signed-in session is still being
   // fetched. `loading` only covers the first restore on mount, so without
@@ -64,6 +70,8 @@ export default function AuthProvider({ children }) {
   // Timer handle for the "expiring soon" warning so we can clear it on
   // refresh / sign-out.
   const expiryTimerRef = useRef(null);
+  // Set by the auth effect, which owns the profile request bookkeeping.
+  const retryProfileRef = useRef(null);
 
   const clearExpiryTimer = useCallback(() => {
     if (expiryTimerRef.current) {
@@ -108,6 +116,17 @@ export default function AuthProvider({ children }) {
     let profileUserId = null; // user the profile state belongs to
     let lastRequest = 0; // number of the newest profile request
     let lastAnswer = 0; // requests up to this number may no longer set the profile
+    let pending = false; // true until the newest profile request settles
+    let restored = false; // true once the startup getSession has finished
+
+    // The first load is over only when the stored session has been read and the
+    // newest profile request has settled. Startup can send two requests, and
+    // ending on the first would show "no profile" while the other is pending.
+    const setPending = (next) => {
+      pending = next;
+      setProfileLoading(next);
+      if (restored && !next) setLoading(false);
+    };
 
     // Point the profile state at a user (null = signed out). When the user
     // changes, drop the old profile at once and ignore requests in flight.
@@ -116,23 +135,35 @@ export default function AuthProvider({ children }) {
       profileUserId = userId;
       lastAnswer = lastRequest;
       setProfile((prev) => (prev?.id === userId ? prev : null));
+      setProfileStatus(null);
     };
 
     const loadProfile = async (userId) => {
       setProfileUser(userId);
       lastRequest += 1;
       const request = lastRequest;
-      setProfileLoading(true);
+      setPending(true);
       const result = await fetchProfile(userId);
       if (cancelled) return;
       // A failed refetch keeps the profile we have, so a network blip does not
       // redirect the user and destroy the page. An older answer never replaces
       // a newer one.
-      if (!result.failed && request > lastAnswer) {
-        lastAnswer = request;
-        setProfile(result.profile);
+      if (request > lastAnswer) {
+        if (result.status !== 'failed') {
+          lastAnswer = request;
+          setProfile(result.profile);
+          setProfileStatus(result.status);
+        } else if (request === lastRequest) {
+          // Keep a real answer if we already have one for this user.
+          setProfileStatus((prev) => prev ?? 'failed');
+        }
       }
-      if (request === lastRequest) setProfileLoading(false);
+      if (request === lastRequest) setPending(false);
+    };
+
+    // `pending` changes at once, unlike state, so a double click sends one request.
+    retryProfileRef.current = () => {
+      if (profileUserId && !pending) loadProfile(profileUserId);
     };
 
     // 1. Read any cached session on mount.
@@ -146,12 +177,15 @@ export default function AuthProvider({ children }) {
         armExpiryWarning(initialSession);
 
         if (initialSession?.user?.id) {
-          await loadProfile(initialSession.user.id);
+          loadProfile(initialSession.user.id);
         }
       } catch (err) {
         console.error('Could not restore the session:', err);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          restored = true;
+          if (!pending) setLoading(false);
+        }
       }
     })();
 
@@ -175,7 +209,7 @@ export default function AuthProvider({ children }) {
       } else {
         setProfileUser(null);
         setProfile(null);
-        setProfileLoading(false);
+        setPending(false);
         // Distinguish "user logged out on purpose" from "the SDK lost the
         // session" (expired refresh token, revoked server-side, etc.).
         const involuntary =
@@ -196,6 +230,7 @@ export default function AuthProvider({ children }) {
 
     return () => {
       cancelled = true;
+      retryProfileRef.current = null;
       clearExpiryTimer();
       listener?.subscription?.unsubscribe?.();
     };
@@ -216,6 +251,12 @@ export default function AuthProvider({ children }) {
     await supabase.auth.signOut();
   }, [clearExpiryTimer]);
 
+  // Ask for the current user's profile again. Does nothing when signed out or
+  // while a request is already pending.
+  const retryProfile = useCallback(() => {
+    retryProfileRef.current?.();
+  }, []);
+
   // Allow consumers (e.g. the toast/redirect in ProtectedRoute) to clear the
   // flag after they've handled it, so it doesn't fire again on the next render.
   const acknowledgeSessionExpired = useCallback(() => {
@@ -233,12 +274,14 @@ export default function AuthProvider({ children }) {
       session,
       user,
       profile,
+      profileStatus,
       loading,
       profileLoading,
       sessionExpired,
       sessionExpiringSoon,
       signIn,
       signOut,
+      retryProfile,
       acknowledgeSessionExpired,
       acknowledgeSessionExpiringSoon,
     }),
@@ -246,12 +289,14 @@ export default function AuthProvider({ children }) {
       session,
       user,
       profile,
+      profileStatus,
       loading,
       profileLoading,
       sessionExpired,
       sessionExpiringSoon,
       signIn,
       signOut,
+      retryProfile,
       acknowledgeSessionExpired,
       acknowledgeSessionExpiringSoon,
     ],

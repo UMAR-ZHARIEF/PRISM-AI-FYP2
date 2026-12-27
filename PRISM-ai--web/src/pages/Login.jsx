@@ -38,6 +38,28 @@ function destinationForRole(pathname, role) {
   return home;
 }
 
+const DEACTIVATED_MESSAGE = 'This account is deactivated. Ask the school administrator.';
+
+// What to tell a signed-in user who has no usable profile, by profileStatus.
+const STRANDED = {
+  missing: {
+    title: ['Account', 'Pending'],
+    subtitle: 'Your account profile could not be loaded.',
+    message: 'Your account is not set up yet. Please contact your school administrator.',
+  },
+  deactivated: {
+    title: ['Account', 'Deactivated'],
+    subtitle: 'You cannot use PRISM-AI with this account.',
+    message: DEACTIVATED_MESSAGE,
+  },
+  failed: {
+    title: ['Connection', 'Problem'],
+    subtitle: 'You are signed in, but the page could not finish loading.',
+    message: 'Your account could not be loaded. This is probably a connection problem. Check your connection and try again.',
+    canRetry: true,
+  },
+};
+
 export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState('');
@@ -47,7 +69,16 @@ export default function Login() {
   const [errorMessage, setErrorMessage] = useState('');
   const navigate = useNavigate();
   const location = useLocation();
-  const { session, profile, signIn, signOut, loading, profileLoading } = useAuth();
+  const {
+    session,
+    profile,
+    profileStatus,
+    signIn,
+    signOut,
+    retryProfile,
+    loading,
+    profileLoading,
+  } = useAuth();
 
   // Saved by ProtectedRoute when a signed-in user hit a route their role
   // can't view — lets us send them back there after a fresh sign-in.
@@ -57,11 +88,11 @@ export default function Login() {
   // safe home for them, so explain instead of redirecting.
   const unassignedRole = Boolean(session && profile && !ROLE_HOME[profile.role]);
 
-  // Session restored but the profile never arrived once loading finished:
-  // the account has no usable profile, so the login form would just sit
-  // there doing nothing. Show the stranded-account card instead. Wait for
-  // an in-flight profile fetch first, or every normal sign-in flashes it.
-  const stranded = Boolean(session && !loading && !profileLoading && !profile);
+  // Signed in without a usable profile: the login form would just sit there
+  // doing nothing, so show a card that says why. profileStatus stays null until
+  // the first answer, so a normal sign-in does not flash the card, and it is
+  // kept during a retry, so the card does not flash back to the form.
+  const stranded = session && !loading && !profile ? STRANDED[profileStatus] : undefined;
 
   // Keep "Signing in…" from a successful sign-in until the redirect, so the
   // form does not flash back to its idle state. An account with no routable
@@ -94,7 +125,7 @@ export default function Login() {
       const friendly = /invalid login credentials/i.test(error.message)
         ? 'Invalid email or password'
         : /^database error granting user$/i.test(error.message)
-          ? 'This account is deactivated. Ask the school administrator.'
+          ? DEACTIVATED_MESSAGE
           : error.message;
       setErrorMessage(friendly);
       setSubmitting(false);
@@ -136,22 +167,35 @@ export default function Login() {
         {/* RIGHT — form */}
         <section className="login-form-col">
           {stranded ? (
-            <div className="login-form">
+            <div className="login-form login-stranded">
               <span className="tape tl" />
               <span className="tape tr" />
 
               <h2>
-                <span className="word k">Account</span> <span className="word y">Pending</span>
+                <span className="word k">{stranded.title[0]}</span>{' '}
+                <span className="word y">{stranded.title[1]}</span>
               </h2>
-              <p className="login-subtitle">Your account profile could not be loaded.</p>
+              <p className="login-subtitle">{stranded.subtitle}</p>
 
               <p className="login-error" role="alert">
-                Your account is not set up yet. Please contact your school administrator.
+                {stranded.message}
               </p>
+
+              {stranded.canRetry && (
+                <button
+                  type="button"
+                  className="btn btn-primary login-btn login-retry"
+                  onClick={retryProfile}
+                  disabled={profileLoading}
+                  aria-busy={profileLoading}
+                >
+                  {profileLoading ? 'Trying again…' : 'Try Again'}
+                </button>
+              )}
 
               <button
                 type="button"
-                className="btn btn-primary login-btn"
+                className={`btn ${stranded.canRetry ? 'btn-outline' : 'btn-primary'} login-btn`}
                 onClick={() => { setSubmitting(false); signOut?.(); }}
               >
                 Sign Out

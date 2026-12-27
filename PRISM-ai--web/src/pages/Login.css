@@ -141,6 +141,9 @@
   line-height: 1;
 }
 
+/* Longer headings than the form, so they shrink to fit a phone. */
+.login-stranded h2 { font-size: clamp(28px, 9vw, 56px); }
+
 /* form fields */
 .login-form .form-group { margin-bottom: 20px; }
 .login-form .form-group label {
@@ -205,6 +208,8 @@
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+.login-retry { margin-bottom: 14px; }
 
 .login-error {
   margin: 0 0 14px;
