@@ -51,7 +51,7 @@ Server listens on `http://localhost:3001`.
 | POST   | `/api/attendance`          | Python `face_recognition.py` posts detections.     |
 | GET    | `/api/camera`              | Camera page: the camera in use (password hidden), the connected camera list, and whether the signed-in user may edit. |
 | PUT    | `/api/camera`              | Camera page: an administrator saves the camera choice (a webcam number or an rtsp, rtsps, http or https address; refused while a camera really runs, and a ready program is ended after the save). |
-| GET    | `/api/ai/enroll/ticket`    | Enrolment card: short-lived pass-key for the live classroom-capture picture (staff). |
+| GET    | `/api/ai/enroll/ticket`    | Enrolment card: short-lived pass-key for the live classroom-capture picture (administrator only; enrolment is an administrator feature, so a teacher is refused). |
 | GET    | `/api/ai/enroll/stream`    | Enrolment card: the live classroom-capture picture, relayed from the helper program (pass-key checked). |
 
 ## How persistence works

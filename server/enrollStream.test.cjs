@@ -5,6 +5,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const { TICKET_TTL_SECONDS, ticketMessage, signTicket, verifyTicket } = require('./enrollStream');
 
@@ -58,4 +60,51 @@ test('malformed input fails closed (no throw)', () => {
   assert.equal(verifyTicket(secret, exp, '', now), false);    // empty sig
   assert.equal(verifyTicket(secret, exp, undefined, now), false);
   assert.equal(verifyTicket(secret, exp, sig.slice(0, 20), now), false); // short sig
+});
+
+// The ticket route's role gate (decision 2026-12-27: enrolment is an
+// administrator feature only). The ticket is the only key to the enrolment
+// stream (an <img> cannot send an Authorization header, so the stream route
+// itself is gated by this signed ticket), so the ticket route must refuse a
+// teacher and admit an administrator. server.js has no module.exports, so
+// this pins the route source text (the cameraSource.test.cjs pattern):
+// requireAdmin admits an administrator and answers a teacher 403 { error:
+// 'Admin only' }, the same role-refusal shape as the other enrolment routes.
+test('the enrolment ticket route is administrator-only (a teacher is refused)', () => {
+  const serverJs = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
+  const at = serverJs.indexOf("app.get('/api/ai/enroll/ticket'");
+  assert.notEqual(at, -1, 'the enrolment ticket route exists in server.js');
+  const chunk = serverJs.slice(at, serverJs.indexOf('});', at));
+  assert.match(chunk, /app\.get\('\/api\/ai\/enroll\/ticket', requireAdmin, \(req, res\) => \{/,
+    'the ticket route is registered with requireAdmin (administrator only)');
+  assert.doesNotMatch(chunk, /requireAdminOrTeacher/,
+    'the ticket route no longer allows a teacher');
+  // Every enrolment-flow route is administrator-only now. The stream route
+  // has no role middleware on purpose: it is reached only through a signed
+  // ticket, and only an administrator can get one now.
+  const enrolFlow = serverJs.match(/^app\.(get|post|put|delete)\('\/api\/ai\/enroll(?!ed)[^']*', (\w+),/gm) || [];
+  assert.equal(enrolFlow.length, 7, 'seven enrolment-flow routes are registered');
+  for (const line of enrolFlow) {
+    assert.match(line, /, requireAdmin,/, `an enrolment route is administrator-only: ${line}`);
+    assert.doesNotMatch(line, /requireAdminOrTeacher/, `no enrolment route allows a teacher: ${line}`);
+  }
+  // requireAdminOrTeacher stays only on POST /api/ai/restart (AI restart is
+  // not enrolment): no other route registration keeps it.
+  const teacherAllowed = serverJs.match(/^app\.(get|post|put|delete)\('[^']*', requireAdminOrTeacher,/gm) || [];
+  assert.deepEqual(teacherAllowed, ["app.post('/api/ai/restart', requireAdminOrTeacher,"],
+    'only the AI restart route still allows a teacher');
+});
+
+// The stream route keeps its ticket gate: it must verify the signature and
+// must never grow a role middleware (an <img> cannot send one), so the
+// teacher refusal happens at the ticket route above.
+test('the enrolment stream route stays ticket-gated with no role middleware', () => {
+  const serverJs = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
+  const at = serverJs.indexOf("app.get('/api/ai/enroll/stream'");
+  assert.notEqual(at, -1, 'the enrolment stream route exists in server.js');
+  const chunk = serverJs.slice(at, at + 800);
+  assert.match(chunk, /enrollStream\.verifyTicket\(secret, req\.query\.exp, String\(req\.query\.sig \|\| ''\)\)/,
+    'the stream verifies the signed ticket');
+  assert.doesNotMatch(chunk, /requireAdmin|requireTeacher|requireAdminOrTeacher|requireStaff/,
+    'the stream carries no role middleware (an img cannot send a header)');
 });

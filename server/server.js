@@ -5877,10 +5877,11 @@ app.get('/api/ai/enroll/progress', requireAdmin, (req, res) => {
 // img cannot send the usual Authorization header. Same scheme as
 // /api/camera-ticket: the same STREAM_TICKET_SECRET and HMAC algorithm,
 // signed through enrollStream.js so the signed message names this stream's
-// purpose and the two streams' tickets are not interchangeable. Staff-only
-// (admin/teacher) through the usual Authorization header. Fails closed:
-// without the secret no key is issued.
-app.get('/api/ai/enroll/ticket', requireAdminOrTeacher, (req, res) => {
+// purpose and the two streams' tickets are not interchangeable.
+// Administrator-only (decision 2026-12-27: enrolment is an administrator
+// feature; a teacher gets the same Admin-only refusal as every other
+// enrolment route). Fails closed: without the secret no key is issued.
+app.get('/api/ai/enroll/ticket', requireAdmin, (req, res) => {
   const secret = process.env.STREAM_TICKET_SECRET || '';
   if (!secret) {
     return res.status(503).json({ error: 'Stream pass-keys are not configured (STREAM_TICKET_SECRET is unset)' });
@@ -6033,7 +6034,7 @@ app.listen(PORT, () => {
   console.log('    POST   /api/ai/enroll/complete → Finish browser enroll (admin)');
   console.log('    DELETE /api/ai/enroll/session → Cancel browser enroll (admin)');
   console.log('    GET    /api/ai/enroll/progress → Classroom capture status (admin)');
-  console.log('    GET    /api/ai/enroll/ticket   → Enrolment stream pass-key (staff)');
+  console.log('    GET    /api/ai/enroll/ticket   → Enrolment stream pass-key (admin only)');
   console.log('    GET    /api/ai/enroll/stream   → Classroom capture live stream (ticket)');
   console.log('═══════════════════════════════════════════════════');
   console.log('');

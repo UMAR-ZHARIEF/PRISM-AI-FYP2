@@ -369,12 +369,14 @@ camera program stays off, Start AI is refused with a sentence that names the
 enrolment, and the camera program comes back by itself when the enrolment
 ends.
 
-The enrolment card shows the live classroom camera in the card itself: a
-live stream with the wanted pose, the arrow and the capture counter drawn on
-the picture, so the person in front of the camera and the administrator read
-the same words from the same page. A helper program keeps only the newest
-picture in memory and serves it; nothing is written to disk and no window
-opens.
+The enrolment card (the administrator's Admin Panel, Face Registration tab)
+shows the live classroom camera in the card itself: a live stream with the
+wanted pose, the arrow and the capture counter drawn on the picture, so the
+person in front of the camera and the administrator read the same words from
+the same page. Enrolment is an administrator feature only: the teacher's
+Camera page has no enrolment card and is for attendance and feelings only. A
+helper program keeps only the newest picture in memory and serves it;
+nothing is written to disk and no window opens.
 
 ### Security software
 
@@ -577,8 +579,10 @@ Two routes serve the enrolment card's live classroom picture (the classroom
 capture program draws the overlay and a helper program serves it from
 memory):
 
-- `GET /api/ai/enroll/ticket` (any signed-in staff member): a short-lived
-  pass-key for the enrolment stream, because an image tag cannot send a
-  sign-in header.
+- `GET /api/ai/enroll/ticket` (administrator only; enrolment is an
+  administrator feature, so a teacher is refused): a short-lived pass-key
+  for the enrolment stream, because an image tag cannot send a sign-in
+  header.
 - `GET /api/ai/enroll/stream`: the live classroom-capture picture, relayed
-  from the helper program; the pass-key is checked first.
+  from the helper program; the pass-key is checked first (and the pass-key
+  comes only from the administrator-only ticket route).
