@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { supabase } from '../lib/supabase';
+import { endSession, onSessionEndedElsewhere, supabase } from '../lib/supabase';
 
 const AuthContext = createContext(null);
 
@@ -60,10 +60,9 @@ export default function AuthProvider({ children }) {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [sessionExpiringSoon, setSessionExpiringSoon] = useState(false);
 
-  // Tracks whether the most recent session-clear came from an explicit
-  // signOut() call. If true, we DON'T treat it as expiry — the user meant
-  // to leave. Reset back to false once we've consumed it.
-  const userSignedOutRef = useRef(false);
+  // The sign-out that the SDK is still catching up with: a promise, and the
+  // user it was for.
+  const signOutRef = useRef({ settled: null, userId: null });
   // Holds the latest session in a ref so the warning timer's closure can
   // read it without forcing a re-subscription each render.
   const sessionRef = useRef(null);
@@ -72,6 +71,7 @@ export default function AuthProvider({ children }) {
   const expiryTimerRef = useRef(null);
   // Set by the auth effect, which owns the profile request bookkeeping.
   const retryProfileRef = useRef(null);
+  const clearUserRef = useRef(null);
 
   const clearExpiryTimer = useCallback(() => {
     if (expiryTimerRef.current) {
@@ -166,6 +166,23 @@ export default function AuthProvider({ children }) {
       if (profileUserId && !pending) loadProfile(profileUserId);
     };
 
+    // Forget the user. sessionRef is cleared too, so the SIGNED_OUT event that
+    // follows a deliberate sign-out is not taken for an expiry.
+    const clearUser = () => {
+      sessionRef.current = null;
+      setSession(null);
+      armExpiryWarning(null);
+      setProfileUser(null);
+      setProfile(null);
+      setPending(false);
+    };
+    const endDeliberately = () => {
+      clearUser();
+      setSessionExpired(false);
+    };
+    clearUserRef.current = endDeliberately;
+    const stopListeningElsewhere = onSessionEndedElsewhere(endDeliberately);
+
     // 1. Read any cached session on mount.
     (async () => {
       try {
@@ -193,32 +210,24 @@ export default function AuthProvider({ children }) {
     const { data: listener } = supabase.auth.onAuthStateChange((event, newSession) => {
       if (cancelled) return;
 
-      const previousSession = sessionRef.current;
-      sessionRef.current = newSession ?? null;
-      setSession(newSession ?? null);
-      armExpiryWarning(newSession ?? null);
-
       if (newSession?.user?.id) {
+        // A late event for the session that is being signed out.
+        if (newSession.user.id === signOutRef.current.userId) return;
+        sessionRef.current = newSession;
+        setSession(newSession);
+        armExpiryWarning(newSession);
         // A fresh sign-in (or the silent refresh case) means we're authenticated
         // again — clear any stale "expired" flag from a previous session.
         setSessionExpired(false);
-        userSignedOutRef.current = false;
         // Not awaited: the SDK holds its auth lock while this callback runs,
         // and the query needs that lock.
         loadProfile(newSession.user.id);
       } else {
-        setProfileUser(null);
-        setProfile(null);
-        setPending(false);
-        // Distinguish "user logged out on purpose" from "the SDK lost the
-        // session" (expired refresh token, revoked server-side, etc.).
-        const involuntary =
-          previousSession !== null && userSignedOutRef.current === false;
-        if (involuntary) {
-          setSessionExpired(true);
-        }
-        // Consume the flag — next involuntary drop should be flagged again.
-        userSignedOutRef.current = false;
+        // A deliberate sign-out has already cleared the session here. If there
+        // still is one, the SDK lost it (expired refresh token, revoked
+        // server-side, etc.).
+        if (sessionRef.current) setSessionExpired(true);
+        clearUser();
       }
 
       // TOKEN_REFRESHED fires silently; we don't surface anything to the user
@@ -231,25 +240,33 @@ export default function AuthProvider({ children }) {
     return () => {
       cancelled = true;
       retryProfileRef.current = null;
+      clearUserRef.current = null;
+      stopListeningElsewhere();
       clearExpiryTimer();
       listener?.subscription?.unsubscribe?.();
     };
   }, [armExpiryWarning, clearExpiryTimer]);
 
   const signIn = useCallback(async (email, password) => {
+    // Let a sign-out on this device finish first, so it cannot hold up or end
+    // the new session. Usually this is already done.
+    await signOutRef.current.settled;
+    signOutRef.current = { settled: null, userId: null };
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     return { error };
   }, []);
 
+  // Signs out on this device at once, also when offline. The server is told in
+  // the background. Never throws, and a second call is harmless.
   const signOut = useCallback(async () => {
-    // Mark the upcoming session-clear as user-initiated so the auth listener
-    // doesn't flag it as an expiry event.
-    userSignedOutRef.current = true;
-    setSessionExpired(false);
-    setSessionExpiringSoon(false);
-    clearExpiryTimer();
-    await supabase.auth.signOut();
-  }, [clearExpiryTimer]);
+    const userId = sessionRef.current?.user?.id ?? signOutRef.current.userId;
+    const current = { settled: endSession(), userId };
+    signOutRef.current = current;
+    clearUserRef.current?.();
+    current.settled.then(() => {
+      if (signOutRef.current === current) signOutRef.current = { settled: null, userId: null };
+    });
+  }, []);
 
   // Ask for the current user's profile again. Does nothing when signed out or
   // while a request is already pending.

@@ -80,6 +80,19 @@ export default function Login() {
     profileLoading,
   } = useAuth();
 
+  // When the session ends while a card is showing, the form comes back. Reset
+  // it, so it is not stuck on "Signing in…" and does not still hold the
+  // password of the user who left.
+  const signedIn = Boolean(session);
+  const [wasSignedIn, setWasSignedIn] = useState(signedIn);
+  if (signedIn !== wasSignedIn) {
+    setWasSignedIn(signedIn);
+    if (!signedIn) {
+      setSubmitting(false);
+      setPassword('');
+    }
+  }
+
   // Saved by ProtectedRoute when a signed-in user hit a route their role
   // can't view — lets us send them back there after a fresh sign-in.
   const fromPathname = location.state?.from?.pathname;
@@ -196,7 +209,7 @@ export default function Login() {
               <button
                 type="button"
                 className={`btn ${stranded.canRetry ? 'btn-outline' : 'btn-primary'} login-btn`}
-                onClick={() => { setSubmitting(false); signOut?.(); }}
+                onClick={() => signOut()}
               >
                 Sign Out
               </button>
