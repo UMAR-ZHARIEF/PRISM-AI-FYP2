@@ -499,6 +499,13 @@ export default function Students() {
     resetForm();
   };
 
+  // The temporary password is shown only once, so a stray click outside the box
+  // must not discard it; the X, Cancel and Done buttons still close the modal.
+  const handleOverlayClick = () => {
+    if (createdParentForLink?.temporary_password) return;
+    handleCloseModal();
+  };
+
   const validate = () => {
     const next = {};
     if (!formName.trim()) next.name = 'Name is required';
@@ -1124,7 +1131,7 @@ export default function Students() {
 
       {/* ADD / EDIT STUDENT MODAL — admin only */}
       {showModal && isAdmin && (
-        <div className="modal-overlay" onClick={handleCloseModal}>
+        <div className="modal-overlay" onClick={handleOverlayClick}>
           <div className="modal" onClick={e => e.stopPropagation()}>
           <div className="modal-header">
             <h2>{modalMode === 'edit' ? 'Edit Student' : 'Add New Student'}</h2>
@@ -1144,7 +1151,7 @@ export default function Students() {
                   <button type="button" className="btn btn-outline" onClick={handleCopyTemporaryPassword}>
                     <Copy size={14} /> {copyPasswordState === 'copied' ? 'Copied' : copyPasswordState === 'failed' ? 'Copy unavailable' : 'Copy temporary password'}
                   </button>
-                  <small>Share this password privately with the parent. They can sign in and change it.</small>
+                  <small>Share this password privately with the parent. It keeps working until an administrator resets it.</small>
                 </div>
               )}
               <button type="button" className="btn btn-primary" onClick={handleCloseModal}>Done</button>

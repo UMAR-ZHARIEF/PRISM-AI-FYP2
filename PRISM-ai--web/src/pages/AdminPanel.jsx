@@ -2346,8 +2346,8 @@ export default function AdminPanel() {
             {modalMode === 'add' && (
               <p className="user-form-note">
                 The account is created straight away. After saving, a temporary
-                password is shown; hand it to the user so they can sign in and
-                set their own.
+                password is shown; hand it to the user so they can sign in. It
+                keeps working until an administrator resets it.
               </p>
             )}
             <div className="admin-modal-footer">
