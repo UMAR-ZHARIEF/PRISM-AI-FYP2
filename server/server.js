@@ -1104,6 +1104,19 @@ function concernShare(row) {
   return (Number(row && row.disengaged_pct) || 0) + (Number(row && row.no_face_pct) || 0);
 }
 
+// Last check before an engagement alert is written: the alert comes from the
+// child's readings, so it needs the same consent as showing them. Asked fresh,
+// because the 60-second cache of the storage gate can outlive a withdrawal. A
+// failed lookup sends nothing.
+async function mayAlertAboutReadings(studentId) {
+  const { visible, error } = await feelingConsent.visibleStudentIds([studentId]);
+  if (error) {
+    console.warn('[engagement] consent check failed, alert not sent:', error);
+    return false;
+  }
+  return visible.has(studentId);
+}
+
 // Aggregate one student's day summary, then apply the class gate and the
 // at-risk alert. Runs inside the fire-and-forget chain only: every failure
 // logs and never touches the attendance response.
@@ -1132,7 +1145,7 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
     //    and the homeroom-teacher lookup).
     const { data: summary, error: sumErr } = await supabase
       .from('engagement_summaries')
-      .select('at_risk, disengaged_pct, no_face_pct, student:students(full_name, class_section_id)')
+      .select('at_risk, student:students(class_section_id)')
       .eq('student_id', studentId)
       .eq('date', dateStr)
       .maybeSingle();
@@ -1149,14 +1162,22 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
     //    consistent with the skip decision.
     const sectionId = summary.student?.class_section_id || null;
     if (sectionId) {
-      const { data: classRows, error: clsErr } = await supabase
+      const { data: allClassRows, error: clsErr } = await supabase
         .from('engagement_summaries')
-        .select('disengaged_pct, no_face_pct, students!inner(class_section_id)')
+        .select('student_id, disengaged_pct, no_face_pct, students!inner(class_section_id)')
         .eq('date', dateStr)
         .eq('students.class_section_id', sectionId);
       if (clsErr) {
         console.warn('[engagement] class-average lookup failed:', clsErr.message);
-      } else if (Array.isArray(classRows) && classRows.length > 0) {
+      }
+      // A child whose readings are hidden does not count in the average.
+      const consent = await feelingConsent.visibleStudentIds((allClassRows || []).map((r) => r.student_id));
+      if (consent.error) {
+        console.warn('[engagement] class-average consent check failed, alert not sent:', consent.error);
+        return;
+      }
+      const classRows = (allClassRows || []).filter((r) => consent.visible.has(r.student_id));
+      if (classRows.length > 0) {
         const classAvg = classRows.reduce(
           (sum, r) => sum + concernShare(r),
           0
@@ -1191,18 +1212,16 @@ async function aggregateEngagementForStudent(studentId, dateStr) {
       teacherId = section?.homeroom_teacher_id || null;
     }
     if (!teacherId) return;
+    if (!(await mayAlertAboutReadings(studentId))) return;
 
-    const studentName = summary.student?.full_name || 'A student';
-    // Both parts of the at_risk total, so the teacher sees why the student
-    // was flagged. 0-1 fractions in the DB; scaled to percent for text.
-    const disengagedPct = Math.round((Number(summary.disengaged_pct) || 0) * 100);
-    const offCameraPct = Math.round((Number(summary.no_face_pct) || 0) * 100);
+    // No name and no reading in the text: a notification has no student id, so
+    // it cannot be hidden if the parent withdraws consent later.
     const { error: nErr } = await supabase.from('notifications').insert({
       recipient_id: teacherId,
       scope: 'user',
       type: 'engagement',
-      title: `${studentName} engagement concern`,
-      body: `${studentName}: disengaged ${disengagedPct}%, off camera ${offCameraPct}% of today's session.`,
+      title: 'Engagement alert',
+      body: `A student in your class had low engagement on ${dateStr}. Open the Engagement page, choose that date and check the Disengaged and Off Camera columns.`,
     });
     if (nErr) console.warn('[engagement] at-risk notification failed:', nErr.message);
   } catch (e) {
@@ -1352,19 +1371,20 @@ async function updateRiskScore(studentId, dateStr) {
     // (explicit user decision 2026-10-21).
     const { data: student } = await supabase
       .from('students')
-      .select('full_name, class_section:class_sections(homeroom_teacher_id)')
+      .select('class_section:class_sections(homeroom_teacher_id)')
       .eq('id', studentId)
       .maybeSingle();
     const teacherId = student?.class_section?.homeroom_teacher_id || null;
     if (!teacherId) return; // no homeroom teacher on the section: skip silently
+    if (!(await mayAlertAboutReadings(studentId))) return;
 
-    const name = student?.full_name || 'A student';
+    // No name and no reading in the text, for the same reason as the at-risk alert.
     const { error: nErr } = await supabase.from('notifications').insert({
       recipient_id: teacherId,
       scope: 'user',
       type: 'engagement',
-      title: `${name} at-risk trend`,
-      body: `${stats.trigger_reason}. Their two-week engagement trend has crossed the high-risk line.`,
+      title: 'Engagement trend alert',
+      body: `A student in your class moved to high risk on ${dateStr}. Open the Engagement page and choose that date to see who.`,
     });
     if (nErr) console.warn('[risk] trend notification failed:', nErr.message);
   } catch (e) {
@@ -1869,7 +1889,9 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
 // service key, so RLS cannot scope the rows: teachers are filtered by hand
 // to the class sections they may touch (teacher_class_ids: homeroom UNION
 // taught years, the same rule the database enforces on teacher clients).
-// Admins get the whole school for the date.
+// Admins get the whole school for the date. In every staff read below, a child
+// without a consent that allows showing stored readings
+// (feelingConsent.visibleStudentIds) is left out as if they had no data.
 app.get('/api/engagement/summary', requireStaff, async (req, res) => {
   if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
 
@@ -1909,6 +1931,13 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
       if (ids.length === 0) return res.json([]); // teacher with no sections
       rows = rows.filter((r) => ids.includes(r.student?.class_section_id));
     }
+
+    const consent = await feelingConsent.visibleStudentIds(rows.map((r) => r.student_id));
+    if (consent.error) {
+      console.error('[engagement] summary consent check failed:', consent.error);
+      return res.status(500).json({ error: 'Failed to load engagement summaries' });
+    }
+    rows = rows.filter((r) => consent.visible.has(r.student_id));
 
     const summaries = rows.map((row) => ({
       student_id: row.student_id,
@@ -2029,7 +2058,15 @@ app.get('/api/engagement/risk', requireStaff, async (req, res) => {
       return res.status(500).json({ error: 'Failed to load risk scores' });
     }
 
-    const list = (rows || []).filter((r) => inScope(r.student?.class_section_id));
+    // Consent filters the answer only: the backfill above still scores every
+    // student, so the stored rows are complete if a parent agrees again.
+    const scopedRows = (rows || []).filter((r) => inScope(r.student?.class_section_id));
+    const consent = await feelingConsent.visibleStudentIds(scopedRows.map((r) => r.student_id));
+    if (consent.error) {
+      console.error('[risk] consent check failed:', consent.error);
+      return res.status(500).json({ error: 'Failed to load risk scores' });
+    }
+    const list = scopedRows.filter((r) => consent.visible.has(r.student_id));
 
     // days_of_data is not a stored column: count the student's
     // engagement summaries inside the same 14-day window (one grouped
@@ -2112,6 +2149,20 @@ app.get('/api/engagement/trends', requireStaff, async (req, res) => {
       if (!stu || !ids.includes(stu.class_section_id)) {
         return res.status(403).json({ error: 'Student not in your classes' });
       }
+    }
+
+    // The database returns ids in lower case; the query may carry upper case.
+    const consentId = studentId.toLowerCase();
+    const consent = await feelingConsent.visibleStudentIds([consentId]);
+    if (consent.error) {
+      console.error('[trends] consent check failed:', consent.error);
+      return res.status(500).json({ error: 'Failed to load engagement summaries' });
+    }
+    if (!consent.visible.has(consentId)) {
+      // The answer a student with no data gets, built without reading or
+      // storing anything for this child.
+      const { risk_score, risk_band, trigger_reason } = computeRiskStats([]);
+      return res.json({ days: [], latest: { risk_score, risk_band, trigger_reason } });
     }
 
     const today = localDateStr(new Date());
@@ -3207,7 +3258,8 @@ app.get('/api/admin/export/students.csv', requireAdmin, async (req, res) => {
 // pupil's name and class joined through students. Capped at 100,000 rows so
 // one runaway request cannot pin the process; the range is paged with
 // selectAllRows semantics (unique final order column) past the 1000-row API
-// cap.
+// cap. Children whose readings are hidden are dropped page by page, so they
+// use up none of the cap and are not in the audited row count.
 const ENGAGEMENT_EXPORT_CAP = 100000;
 app.get('/api/admin/export/engagement.csv', requireAdmin, async (req, res) => {
   try {
@@ -3229,7 +3281,12 @@ app.get('/api/admin/export/engagement.csv', requireAdmin, async (req, res) => {
         .order('id')
         .range(fromIdx, fromIdx + SELECT_PAGE_SIZE - 1);
       if (error) return res.status(500).json({ error: error.message });
-      rows.push(...(data || []));
+      const consent = await feelingConsent.visibleStudentIds((data || []).map((r) => r.student_id));
+      if (consent.error) {
+        console.error('[admin/export/engagement.csv] consent check failed:', consent.error);
+        return res.status(500).json({ error: 'Server error' });
+      }
+      rows.push(...(data || []).filter((r) => consent.visible.has(r.student_id)));
       if (!data || data.length < SELECT_PAGE_SIZE) break;
     }
     const capped = rows.slice(0, ENGAGEMENT_EXPORT_CAP);

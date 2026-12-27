@@ -25,9 +25,12 @@
  *                           one attendance payload whose consent allows feeling
  *                           readings now, for the live picture. Never throws,
  *                           bounded in time, leaves out anything unconfirmed.
+ *   visibleStudentIds(studentIds): which of these students' STORED readings
+ *                           staff may see: a different, wider rule than
+ *                           storing (see the function). Never cached.
  *   resetCaches()        : tests only: drop both caches.
  *
- * Result shape: both async lookups return { version } / { consent } on
+ * Result shape: both cached lookups return { version } / { consent } on
  * success and { error } on failure. A database failure is RETURNED to the
  * caller, never thrown, so the engagement pipeline can fail closed (store
  * nothing for that tick) with one warning line instead of crashing the
@@ -178,10 +181,64 @@ async function feelingsAllowedFor(detections, { timeoutMs = FEELINGS_ALLOWED_TIM
   }
 }
 
+const VISIBLE_IDS_PER_QUERY = 100; // keeps the .in() list inside a safe URL length
+const VISIBLE_PAGE_SIZE = 1000; // Supabase returns at most 1000 rows per request
+
+// Which of these students' stored feeling, engagement and risk data staff may
+// see: those whose newest non-revoked consent row is a yes, on ANY form
+// version. A parent who agreed to an older form has not withdrawn, so the old
+// readings stay visible; storing new ones still needs the current version
+// (allowsFeelingReadings). No row, or a no, hides the child. Nothing is
+// deleted, so a new yes shows the old readings again. The database policies
+// for direct reads follow the same rule: change both together.
+//
+// Returns { visible: Set of students.id } or { error }, never throws. Callers
+// must treat an error as "show nothing". Not cached on purpose: a withdrawal
+// has to hide the data on the very next load.
+async function visibleStudentIds(studentIds) {
+  const ids = [...new Set(studentIds)].filter(Boolean);
+  if (ids.length === 0) return { visible: new Set() };
+  if (!supabase) return { error: 'feelingConsent: Supabase client not set (init was never called)' };
+  const newest = new Map(); // student_id -> granted of the newest non-revoked row
+  const readChunk = async (chunk) => {
+    for (let from = 0; ; from += VISIBLE_PAGE_SIZE) {
+      // Newest first within each student, so the first row seen decides. Two
+      // rows with the same time count as a no if either is one; id only makes
+      // the order unique for paging.
+      const { data, error } = await supabase
+        .from('biometric_consents')
+        .select('student_id, granted')
+        .in('student_id', chunk)
+        .is('revoked_at', null)
+        .order('student_id')
+        .order('created_at', { ascending: false })
+        .order('granted', { ascending: true })
+        .order('id')
+        .range(from, from + VISIBLE_PAGE_SIZE - 1);
+      if (error) throw error;
+      if (!Array.isArray(data)) throw new Error('no rows returned');
+      for (const row of data) {
+        if (!newest.has(row.student_id)) newest.set(row.student_id, row.granted === true);
+      }
+      if (data.length < VISIBLE_PAGE_SIZE) return;
+    }
+  };
+  try {
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += VISIBLE_IDS_PER_QUERY) {
+      chunks.push(ids.slice(i, i + VISIBLE_IDS_PER_QUERY));
+    }
+    await Promise.all(chunks.map(readChunk));
+    return { visible: new Set(ids.filter((id) => newest.get(id) === true)) };
+  } catch (e) {
+    return { error: `biometric_consents visibility lookup failed: ${e?.message || e}` };
+  }
+}
+
 // Tests only: drop both caches so a test always starts from the database.
 function resetCaches() {
   versionCache = { value: null, error: null, fetchedAt: 0 };
   consentCache.clear();
 }
 
-module.exports = { init, getCurrentBiometricVersion, getLatestConsent, allowsFeelingReadings, feelingsAllowedFor, resetCaches };
+module.exports = { init, getCurrentBiometricVersion, getLatestConsent, allowsFeelingReadings, feelingsAllowedFor, visibleStudentIds, resetCaches };

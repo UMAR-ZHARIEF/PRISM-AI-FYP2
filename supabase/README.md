@@ -119,8 +119,15 @@ and `0005` are each used by two files; run both, in alphabetical order:
     access at once, even while signed in, and only administrators can read
     the photo storage directly. Teachers get their own students' photos
     through the server. Needs `0024` and `0031`.
+35. `0033_hide_readings_after_withdrawal.sql` - staff can no longer read a
+    child's stored engagement data and risk scores unless the parent's
+    latest answer is yes. Nothing is deleted, and a new yes shows them
+    again.
+36. `0034_remove_details_from_engagement_alerts.sql` - removes the child's
+    name and readings from engagement alerts already sent. This cannot be
+    undone. Update and restart the server **before** running it.
 
-`0029` to `0032` have not been run on a real database yet.
+`0029` to `0034` have not been run on a real database yet.
 
 Running a file twice in a row is safe, but re-running an older file on
 its own is not: it can undo a newer one. If you re-run a file, re-run
