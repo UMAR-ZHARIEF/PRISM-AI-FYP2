@@ -2323,7 +2323,7 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
       // project), so the user can sign in with the handed-over password right
       // away.
       email_confirm: true,
-      user_metadata: { full_name: cleanName, role },
+      user_metadata: { full_name: cleanName },
     });
 
     if (createErr) {
@@ -2346,16 +2346,20 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
       return res.status(500).json({ error: 'Create user returned no user' });
     }
 
-    // The handle_new_user trigger has already inserted a profile row. If a phone
-    // was supplied, patch it in. Non-fatal if this fails — the user still exists.
-    if (phone && phone.trim()) {
-      const { error: phoneErr } = await supabase
-        .from('profiles')
-        .update({ phone: phone.trim() })
-        .eq('id', createdUser.id);
-      if (phoneErr) {
-        console.warn('[admin/users] phone update failed:', phoneErr.message);
-      }
+    // The handle_new_user trigger has already inserted a profile row, always as
+    // a parent (migration 0026). Set the real role here. If that fails, remove
+    // the account so it is not left behind with the wrong role.
+    const { data: profile, error: profileErr } = await supabase
+      .from('profiles')
+      .update({ role, ...(phone && phone.trim() ? { phone: phone.trim() } : {}) })
+      .eq('id', createdUser.id)
+      .select('id')
+      .maybeSingle();
+    if (profileErr || !profile) {
+      console.error('[admin/users] role update failed:', profileErr?.message || 'no profile row');
+      const { error: undoErr } = await supabase.auth.admin.deleteUser(createdUser.id);
+      if (undoErr) console.error('[admin/users] could not remove the account:', undoErr.message);
+      return res.status(500).json({ error: 'Could not set the user role. Please try again.' });
     }
 
     res.status(201).json({
@@ -2514,7 +2518,7 @@ app.post('/api/admin/users/:id/password', requireAdmin, async (req, res) => {
   const newPassword = password || crypto.randomBytes(18).toString('base64url');
 
   try {
-    const { data: updated, error: updateErr } = await supabase.auth.admin.updateUserById(
+    const { error: updateErr } = await supabase.auth.admin.updateUserById(
       targetId,
       { password: newPassword }
     );
@@ -2527,14 +2531,14 @@ app.post('/api/admin/users/:id/password', requireAdmin, async (req, res) => {
       return res.status(500).json({ error: updateErr.message || 'Password reset failed' });
     }
 
-    // Role for the audit entry comes from the profile row; the auth user's
-    // metadata is the fallback. Audit failure is fire-and-forget (logAudit).
+    // Role for the audit entry comes from the profile row only: users can edit
+    // their own auth metadata. Audit failure is fire-and-forget (logAudit).
     const { data: profileRow } = await supabase
       .from('profiles')
       .select('role')
       .eq('id', targetId)
       .maybeSingle();
-    const role = profileRow?.role || updated?.user?.user_metadata?.role || null;
+    const role = profileRow?.role || null;
 
     res.json({ temporary_password: newPassword });
     logAudit(req.actor.id, 'user.password_reset', targetId, { role });
