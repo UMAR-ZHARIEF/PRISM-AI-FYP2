@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useCallback, useContext } from 'react';
 import { Link } from 'react-router-dom';
-import { BarChart3, Users, Filter, Check, X, ArrowUp, ArrowDown } from 'lucide-react';
+import { BarChart3, Users, Filter, Check, X, ArrowUp, ArrowDown, Download } from 'lucide-react';
+import Papa from 'papaparse';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, Legend, PieChart, Pie, Cell
@@ -362,6 +363,38 @@ export default function ClassComparison() {
     return sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />;
   };
 
+  // Export the summary table exactly as it is rendered (same rows, same order,
+  // same headings). Rate null (nothing to compute) becomes an empty cell.
+  const handleExportCsv = () => {
+    if (isLoading) {
+      return;
+    }
+    if (sortedSummary.length === 0) {
+      return;
+    }
+    const csvData = sortedSummary.map(r => ({
+      'Class': r.class,
+      'Total Students': r.total,
+      'Present Today': r.present,
+      'Absent Today': r.absent,
+      'Late Today': r.late,
+      'Attendance Rate': r.rate != null ? `${r.rate}%` : '',
+      'Avg Age': r.avgAge,
+      'M/F Ratio': r.mfRatio,
+    }));
+    const csv = Papa.unparse(csvData);
+    // Prepend a UTF-8 BOM so Excel opens it with the right encoding.
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `prism-ai-class-comparison-${fromIso}-to-${toIso}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   /* ── Loading + empty checks ── */
   const isLoading = sectionsLoading || studentsLoading || attendanceLoading;
   const noPick = effectiveSelectedClassIds.size === 0;
@@ -695,6 +728,15 @@ export default function ClassComparison() {
               <span className="comparison-table-count mono">
                 {activeClasses.length} classes{yearNum ? ` / Year ${yearNum}` : ' / All Years'}
               </span>
+              <button
+                className="btn btn-outline btn-sm"
+                onClick={handleExportCsv}
+                disabled={isLoading || sortedSummary.length === 0}
+                title="Download the summary table as a CSV file"
+                aria-label="Export the class comparison summary table as CSV"
+              >
+                <Download size={14} /> Export CSV
+              </button>
             </div>
             <div className="comparison-table-wrap">
               <table>

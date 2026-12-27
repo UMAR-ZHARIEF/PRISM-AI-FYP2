@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Users, UserCheck, UserX, Clock, ClipboardCheck, Mail, Info } from 'lucide-react';
+import { ArrowLeft, Users, UserCheck, UserX, Clock, ClipboardCheck, Mail, Info, Download } from 'lucide-react';
+import Papa from 'papaparse';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { supabase } from '../lib/supabase';
 import useClassSections from '../hooks/useClassSections';
@@ -277,6 +278,41 @@ export default function ClassDetail() {
     return todayByStudent.get(studentId) ?? null;
   };
 
+  // Export the class's students with today's status and the 7-day rate,
+  // matching what the cards on this page show. Unmarked students export as
+  // "Not marked"; missing ages and rates become empty cells, not dashes.
+  const handleExportCsv = () => {
+    if (initialLoading) {
+      return;
+    }
+    if (classStudents.length === 0) {
+      return;
+    }
+    const csvData = classStudents.map(s => {
+      const status = getStudentStatus(s.id);
+      const rate = ratesByStudent.get(s.id);
+      return {
+        'Student Name': s.name,
+        'Gender': s.gender === 'M' ? 'Male' : 'Female',
+        'Age': s.age != null ? s.age : '',
+        'Status Today': status ? status.charAt(0).toUpperCase() + status.slice(1) : 'Not marked',
+        'Attendance Rate': rate != null ? `${rate}%` : '',
+      };
+    });
+    const csv = Papa.unparse(csvData);
+    // Prepend a UTF-8 BOM so Excel opens it with the right encoding.
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = String(className || '').replace(/\s+/g, '-');
+    a.download = `prism-ai-class-${yearNum}-${safeName}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   // Initial loading skeleton — render while we resolve the section and
   // before any students/attendance data is available.
   const initialLoading = sectionsLoading || (!!classSectionId && (studentsLoading || attLoading) && classStudents.length === 0);
@@ -319,6 +355,15 @@ export default function ClassDetail() {
             deliberate all-classes entry point). */}
         {!isOutsideHomeroom && (
           <div className="page-header-actions">
+            <button
+              className="btn btn-outline"
+              onClick={handleExportCsv}
+              disabled={initialLoading || classStudents.length === 0}
+              title="Download this class's student list and today's attendance as a CSV file"
+              aria-label="Export this class's student list as CSV"
+            >
+              <Download size={16} /> Export CSV
+            </button>
             <Link to={`/dashboard/attendance/${yearNum}/${className}`} className="btn btn-green">
               <ClipboardCheck size={16} /> Manual Attendance
             </Link>

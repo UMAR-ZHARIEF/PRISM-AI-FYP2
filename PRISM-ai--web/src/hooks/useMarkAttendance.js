@@ -74,9 +74,16 @@ function useMarkAttendance() {
           if (ctx.class_section?.homeroom_teacher_id) {
             recipients.add(ctx.class_section.homeroom_teacher_id);
           }
-          (ctx.parent_links || []).forEach((l) => {
-            if (l.parent_id) recipients.add(l.parent_id);
-          });
+          // User decision 2026-12-27: a late or absent mark rings the bell
+          // of the homeroom teacher ONLY. The parents get their bell and
+          // their email together, at the time the administrator set (the
+          // attendance notices module does that). A present mark keeps
+          // today's instant bell to the homeroom teacher and the parents.
+          if (status === 'present') {
+            (ctx.parent_links || []).forEach((l) => {
+              if (l.parent_id) recipients.add(l.parent_id);
+            });
+          }
           if (recipients.size === 0) return;
 
           const rows = Array.from(recipients).map((rid) => ({

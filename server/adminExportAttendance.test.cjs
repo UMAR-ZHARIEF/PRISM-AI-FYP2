@@ -57,7 +57,15 @@ test('the range has no row cap and the marker falls back to camera', () => {
   assert.doesNotMatch(chunk, /slice\(0,/, 'no row cap is applied to the rows');
   assert.match(chunk, /marker:profiles\(full_name\)/,
     'the marker name comes through the profiles link (marked_by)');
-  assert.match(chunk, /r\.marker\?\.full_name \|\| 'camera'/,
-    'a record with no marker (an AI camera check-in) exports as camera');
+  assert.match(chunk, /r\.marker\?\.full_name\s*\|\| \(\(r\.notes \?\? ''\)\.startsWith\(attendanceNotices\.AUTO_ABSENT_NOTE_PREFIX\) \? 'automatic' : 'camera'\)/,
+    'a record with no marker exports as camera, or automatic when the notes start the auto prefix');
   assert.match(chunk, /csvBody\(/, 'the body goes through the shared BOM/CRLF CSV helper');
+});
+
+test('an automatic absent row (no marker, auto prefix notes) exports as automatic', () => {
+  const chunk = attendanceRouteChunk();
+  assert.match(chunk, /attendanceNotices\.AUTO_ABSENT_NOTE_PREFIX/,
+    'the auto prefix comes from the notices module (one source of truth)');
+  assert.match(chunk, /\? 'automatic' : 'camera'/,
+    'notes starting with the auto prefix export as automatic; other no-marker rows stay camera');
 });

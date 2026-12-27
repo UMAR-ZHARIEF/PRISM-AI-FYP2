@@ -25,6 +25,9 @@ const AVA_COLORS = ['r', 'y', 'g', 'o', 'k'];
 // Session-storage key for the teacher's picked class on this page. The pick
 // survives reloads within the tab; a fresh sign-in starts from the homeroom.
 const PICKED_CLASS_KEY = 'prism-ai-reports-class-pick';
+// Session-storage key for the top-bar year counter value at that pick (the
+// initial value of ownPickCount below, read beside the stored pick).
+const OWN_PICK_COUNT_KEY = 'prism-ai-reports-class-pick-count';
 
 // Resolve the class-section row behind a student or record: the hook-loaded
 // section list first, then the section joined onto the student/record, then
@@ -55,6 +58,8 @@ export default function Reports() {
   // Year context (safe fallback if context not yet available)
   const yearCtx = useContext(YearContext) || { selectedYear: null };
   const { selectedYear } = yearCtx;
+  // The layout's top-bar year counter (0 when the context is not there yet).
+  const yearChangeCount = yearCtx?.yearChangeCount ?? 0;
 
   // Derive date range bounds from the active tab. Format: YYYY-MM-DD.
   const { fromDate, toDate, todayStr } = useMemo(() => {
@@ -110,21 +115,49 @@ export default function Reports() {
 
   // Picker options: the homeroom class first, then every other class of the
   // wider rule, each in the hook's year-then-name order. Labels follow the
-  // Students page: "Year N Name".
+  // Students page: "Year N Name". The options narrow to a year only when the
+  // top bar changed the year after this page last picked a class, so picking
+  // a class here never traps the picker in one year.
+  // Snapshot of the top-bar year counter at this page's last pick: a year
+  // this page wrote itself carries the counter value of that moment, so it
+  // is not narrowed; any later change in the top bar raises the counter and
+  // the options narrow to that year, even when it is the same year as
+  // before. Declared before the memos and handlePickClass that read it.
+  // The number survives leaving and re-entering the page, so a year this
+  // page picked itself is still recognised as its own on return; a fresh
+  // sign-in starts at -1. Read beside the stored pick: storage unavailable
+  // or a value that is not a finite number falls back to -1.
+  const [ownPickCount, setOwnPickCount] = useState(() => {
+    try {
+      const v = window.sessionStorage.getItem(OWN_PICK_COUNT_KEY);
+      if (v == null) return -1;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : -1;
+    } catch {
+      // Storage unavailable (private mode): the default applies.
+      return -1;
+    }
+  });
   const pickerSections = useMemo(() => {
     if (!isTeacher) return [];
     const mine = (widerSections || []).filter(s => s.homeroom_teacher_id === profile?.id);
     const rest = (widerSections || []).filter(s => s.homeroom_teacher_id !== profile?.id);
-    return [...mine, ...rest];
-  }, [widerSections, isTeacher, profile]);
+    const ordered = [...mine, ...rest];
+    return (selectedYear != null && yearChangeCount > ownPickCount)
+      ? ordered.filter(s => s.year_num === selectedYear)
+      : ordered;
+  }, [widerSections, isTeacher, profile, selectedYear, yearChangeCount, ownPickCount]);
 
   // The picked class: the stored choice while it is still in the list, else
-  // the homeroom class (the default on a fresh sign-in). Teachers with no
-  // homeroom never resolve a pick: the no-class state owns their page.
+  // the first option (the homeroom on a fresh sign-in; under a top-bar year
+  // that is not the homeroom's, the first class of that year, never a class
+  // of another year). This fallback stores nothing in session storage; the
+  // write happens only in handlePickClass. Teachers with no homeroom never
+  // resolve a pick: the no-class state owns their page.
   const pickedClassId = useMemo(() => {
     if (!isTeacher || homeroomWide.length === 0) return null;
     if (storedPick && pickerSections.some(s => s.id === storedPick)) return storedPick;
-    return homeroomWide[0]?.id || null;
+    return pickerSections[0]?.id || null;
   }, [isTeacher, homeroomWide, storedPick, pickerSections]);
 
   const pickedSection = useMemo(() => (
@@ -137,8 +170,19 @@ export default function Reports() {
     setPage(1);
     try {
       window.sessionStorage.setItem(PICKED_CLASS_KEY, id);
+      window.sessionStorage.setItem(OWN_PICK_COUNT_KEY, String(yearChangeCount));
     } catch {
       // Private-mode storage: the pick still holds for this session in memory.
+    }
+    // Picking a class here also shows its year in the top bar when the top
+    // bar lists that year (the layout keeps a teacher year only while it is
+    // one of the homeroom years).
+    const pickedYear = (widerSections || []).find(s => s.id === id)?.year_num;
+    // Every pick records the counter snapshot, also when the year equals the
+    // current one, so this page's own year write never narrows the options.
+    setOwnPickCount(yearChangeCount);
+    if (pickedYear != null && yearCtx.setSelectedYear && pickedYear !== selectedYear) {
+      yearCtx.setSelectedYear(pickedYear);
     }
   };
 

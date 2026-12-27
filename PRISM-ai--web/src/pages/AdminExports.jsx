@@ -3,11 +3,12 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import { apiUrl } from '../lib/api';
 import './AdminExports.css';
 
-// The Sending-status light reads /api/digest/mode, whose real answer values
-// are 'smtp' (a mail password is configured, so emails really send) and 'dry'
-// (no mail password, emails are only logged). 'live' is accepted as well so
-// the light stays green if the server wording ever gains that mode.
-const LIVE_MODES = new Set(['smtp', 'live']);
+// The Sending-status light reads /api/notices/mode, whose real answer values
+// are 'smtp' and 'brevo' (a mail transport is configured, so emails really
+// send) and 'dry' (no mail transport, emails are only logged). 'live' is
+// accepted as well so the light stays green if the server wording ever gains
+// that mode.
+const LIVE_MODES = new Set(['smtp', 'brevo', 'live']);
 
 export default function AdminExports() {
   const { session, loading: authLoading } = useAuth();
@@ -25,37 +26,37 @@ export default function AdminExports() {
   const [busyExport, setBusyExport] = useState('');
   const [exportError, setExportError] = useState('');
   // Sending-status fetch: 'loading' | 'ok' | 'failed'.
-  const [digestStatus, setDigestStatus] = useState('loading');
-  const [digestMode, setDigestMode] = useState(null);
+  const [noticeStatus, setNoticeStatus] = useState('loading');
+  const [noticeMode, setNoticeMode] = useState(null);
 
-  // GET /api/digest/mode once the session is known. All setStates run inside
+  // GET /api/notices/mode once the session is known. All setStates run inside
   // the async load (never synchronously in the effect body) so the react-hooks
   // rules stay happy, and the cancelled flag stops a late response from
   // landing after unmount.
-  useEffect(function fetchDigestMode() {
+  useEffect(function fetchNoticeMode() {
     if (authLoading) return undefined;
 
     let cancelled = false;
 
     async function load() {
       if (!token) {
-        setDigestStatus('failed');
+        setNoticeStatus('failed');
         return;
       }
       try {
-        const res = await fetch(apiUrl('/api/digest/mode'), {
+        const res = await fetch(apiUrl('/api/notices/mode'), {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (!res.ok) throw new Error(`GET /api/digest/mode responded ${res.status}`);
+        if (!res.ok) throw new Error(`GET /api/notices/mode responded ${res.status}`);
         const body = await res.json();
         if (cancelled) return;
-        setDigestMode(typeof body?.mode === 'string' ? body.mode : null);
-        setDigestStatus('ok');
+        setNoticeMode(typeof body?.mode === 'string' ? body.mode : null);
+        setNoticeStatus('ok');
       } catch (err) {
         if (cancelled) return;
-        console.warn('AdminExports: /api/digest/mode fetch failed', err);
-        setDigestMode(null);
-        setDigestStatus('failed');
+        console.warn('AdminExports: /api/notices/mode fetch failed', err);
+        setNoticeMode(null);
+        setNoticeStatus('failed');
       }
     }
 
@@ -130,12 +131,12 @@ export default function AdminExports() {
   // mode, red when the status could not be read at all.
   let lightKind = 'yellow';
   let lightText = 'Practice mode: emails are only logged';
-  if (digestStatus === 'loading') {
+  if (noticeStatus === 'loading') {
     lightText = 'Checking the sending status';
-  } else if (digestStatus === 'failed') {
+  } else if (noticeStatus === 'failed') {
     lightKind = 'red';
     lightText = 'Could not read the sending status.';
-  } else if (LIVE_MODES.has(digestMode)) {
+  } else if (LIVE_MODES.has(noticeMode)) {
     lightKind = 'green';
     lightText = 'Emails are really sending';
   }

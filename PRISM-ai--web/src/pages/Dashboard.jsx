@@ -26,6 +26,13 @@ import { apiUrl, aiUrl } from '../lib/api';
 import './Dashboard.css';
 import './AlmanacDashboard.css';
 
+// Package E: notes prefix of the automatic absent rows the attendance
+// notices service writes (marked_by null, notes
+// "Automatically marked absent: no mark by HH:MM"). It tells those rows
+// apart from the camera's "AI detection from ..." rows, which are the only
+// other marked_by null rows.
+const AUTO_ABSENT_NOTE_PREFIX = 'Automatically marked absent';
+
 // ISO date helper (YYYY-MM-DD) in local time.
 function isoDate(d) {
   const y = d.getFullYear();
@@ -524,6 +531,9 @@ export default function Dashboard() {
   // marker are AI camera check-ins (the edge service writes marked_by = null);
   // everything else was marked manually — we don't join the marker's profile,
   // so those lines are phrased without an actor.
+  // Package E: an automatic absent row (marked_by null, notes prefix) is the
+  // notices service, not the camera: its line says the pupil was marked
+  // absent automatically instead of claiming a face-recognition check-in.
   const recentActivity = useMemo(() => {
     return todayRecords.map(r => {
       const name = r.student?.full_name || 'Unknown student';
@@ -534,13 +544,16 @@ export default function Dashboard() {
         ? ` (Year ${r.student.year_num}${cls ? ` ${cls}` : ''})`
         : (cls ? ` (${cls})` : '');
       const time = (r.arrival_time || '').slice(0, 5) || (r.marked_at ? new Date(r.marked_at).toTimeString().slice(0, 5) : '');
-      const isAI = !r.marked_by;
+      const isAuto = (r.notes || '').startsWith(AUTO_ABSENT_NOTE_PREFIX);
+      const isAI = !r.marked_by && !isAuto;
       return {
         id: r.id || r.student_id,
-        user: isAI ? 'System' : null,
-        action: isAI
-          ? `${name}${where} checked in via face recognition`
-          : `Marked ${name}${where} as ${r.status}`,
+        user: isAI || isAuto ? 'System' : null,
+        action: isAuto
+          ? `Marked ${name}${where} as ${r.status} automatically`
+          : isAI
+            ? `${name}${where} checked in via face recognition`
+            : `Marked ${name}${where} as ${r.status}`,
         time,
         type: r.status === 'present' ? 'success' : r.status === 'late' ? 'warning' : 'danger',
       };
@@ -755,8 +768,13 @@ export default function Dashboard() {
     // check-in, the same signal recentActivity uses for isAI above. The
     // bulk write must not overwrite it, so those students are left out of
     // the rows below and both messages say so.
+    // Package E: an automatic absent row (notes "Automatically marked
+    // absent") is NOT camera work: the teacher's correction wins, so it is
+    // not skipped and Mark All Present overwrites it like any teacher row.
     const cameraMarkedIds = new Set(
-      todayRecords.filter(r => !r.marked_by).map(r => r.student_id)
+      todayRecords
+        .filter(r => !r.marked_by && !(r.notes || '').startsWith(AUTO_ABSENT_NOTE_PREFIX))
+        .map(r => r.student_id)
     );
     const skippedCount = roster.filter(s => cameraMarkedIds.has(s.id)).length;
     const confirmed = window.confirm(
@@ -965,9 +983,17 @@ export default function Dashboard() {
           if (ctx.class_section?.homeroom_teacher_id) {
             recipients.add(ctx.class_section.homeroom_teacher_id);
           }
-          (ctx.parent_links || []).forEach((l) => {
-            if (l.parent_id) recipients.add(l.parent_id);
-          });
+          // User decision 2026-12-27: a change to late or absent rings the
+          // bell of the homeroom teacher ONLY. The parents get their bell
+          // and their email together, at the time the administrator set
+          // (the attendance notices module does that). A change to present
+          // keeps today's instant bell to the homeroom teacher and the
+          // parents.
+          if (editStatus === 'present') {
+            (ctx.parent_links || []).forEach((l) => {
+              if (l.parent_id) recipients.add(l.parent_id);
+            });
+          }
           if (recipients.size === 0) return;
 
           const notifRows = Array.from(recipients).map((rid) => ({

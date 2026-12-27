@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { UserCog, Plus, X, Shield, Activity, Settings, Trash2, Edit3, Download, Cpu, Wifi, Server, CheckCircle, Power, Users, ArrowUp, ArrowDown, Camera, UserCheck, UserX, ScanFace, Check, Filter, ShieldAlert, ShieldCheck, Lock, KeyRound, Copy, FileCheck } from 'lucide-react';
+import Papa from 'papaparse';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { classColors } from '../data/mockData';
 import useProfiles from '../hooks/useProfiles';
@@ -26,9 +27,10 @@ const PER_PAGE = 8;
 
 // System Settings defaults: mirror the seeded values in migrations
 // 0005_app_settings_and_checkout.sql, 0010_autorestart_setting.sql,
-// 0012_classroom_label.sql and the absence-email digest additions
-// (absence_email_enabled / absence_email_cutoff) — single app_settings
-// row, id = 1.
+// 0012_classroom_label.sql and the attendance-notice additions of
+// migration 0027 (late_notice_* / absent_notice_*) — single app_settings
+// row, id = 1. No notice time is fixed here: an empty string means the
+// administrator has not typed one yet.
 const SETTINGS_DEFAULTS = {
   school_name: 'PRISM-AI Primary School',
   late_cutoff: '08:00',
@@ -36,8 +38,10 @@ const SETTINGS_DEFAULTS = {
   match_threshold: 0.4,
   classroom_label: 'CLASS_1A',
   autorestart_ai: true,
-  absence_email_enabled: true,
-  absence_email_cutoff: '09:30',
+  late_notice_enabled: false,
+  late_notice_time: '',
+  absent_notice_enabled: false,
+  absent_notice_time: '',
 };
 // Face-detection input sizes the AI service accepts (pixels).
 const DET_SIZE_OPTIONS = [320, 640, 960, 1280];
@@ -55,21 +59,6 @@ const readAiProcDetail = (d) => ({
     ? Number(d.autorestarts_recent)
     : null,
 });
-
-// Normalizes the POST /api/digest/run body for the settings tab result line.
-// Without a sending password configured the server answers as a dry run
-// (recipients it would email, nothing sent); with one configured it reports
-// the sent count. recipients may arrive as an array or a ready count, so
-// both spellings and missing fields fall through to null and the panel
-// shows an honest fallback instead of guessing.
-const readDigestRunResult = (d) => {
-  const asCount = (v) => (Number.isFinite(Number(v)) && v != null ? Number(v) : null);
-  return {
-    dryRun: d?.dryRun === true || d?.dry_run === true,
-    recipients: Array.isArray(d?.recipients) ? d.recipients.length : asCount(d?.recipients),
-    sent: asCount(d?.sent),
-  };
-};
 
 export default function AdminPanel() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -358,6 +347,37 @@ export default function AdminPanel() {
   const handleRoleFilter = (r) => {
     setRoleFilter(r);
     setUserPage(1);
+  };
+
+  // Export the user list exactly as the search, role filter and sort shape
+  // it: every matching row, all pages, not only the visible page slice.
+  // Empty phone or email exports as an empty cell; Actions is a button
+  // column and is never exported.
+  const handleExportCsv = () => {
+    if (profilesLoading) {
+      return;
+    }
+    if (sortedUsers.length === 0) {
+      return;
+    }
+    const csvData = sortedUsers.map(u => ({
+      'User': u.full_name || '',
+      'Role': (u.role || '').charAt(0).toUpperCase() + (u.role || '').slice(1),
+      'Status': u.is_active === false ? 'Deactivated' : 'Active',
+      'Phone': u.phone || '',
+      'Email': u.email || '',
+    }));
+    const csv = Papa.unparse(csvData);
+    // Prepend a UTF-8 BOM so Excel opens it with the right encoding.
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `prism-ai-users-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   // Sort indicator (plain render function, not a component, so it is not recreated during render)
@@ -1152,21 +1172,11 @@ export default function AdminPanel() {
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsError, setSettingsError] = useState(null);
   const [settingsSaving, setSettingsSaving] = useState(false);
-  // Read-only marker for the Parent Emails section: the date the absence
-  // digest was last sent (absence_email_last_sent). Kept out of settingsForm
-  // because it is not editable — Reset Defaults must not wipe it. null when
-  // the digest has never run or the column is absent from the row.
-  const [digestLastSent, setDigestLastSent] = useState(null);
-  // 'Run digest now' (POST /api/digest/run): confirm dialog, in-flight flag
-  // and the normalized result of the last manual run (see
-  // readDigestRunResult). Result stays visible until the next run.
-  const [digestConfirmOpen, setDigestConfirmOpen] = useState(false);
-  const [digestRunning, setDigestRunning] = useState(false);
-  const [digestResult, setDigestResult] = useState(null);
-  // F9: sending-status light under the Parent absence emails line, same
-  // logic as the AdminExports card. status 'loading' | 'ok' | 'failed';
-  // mode is the GET /api/digest/mode answer ('smtp' = real sending).
-  const [digestLight, setDigestLight] = useState({ status: 'loading', mode: null });
+  // Sending-status light for the attendance notices card: status
+  // 'loading' | 'ok' | 'failed'; mode is the GET /api/notices/mode answer
+  // ('smtp' and 'brevo' = real sending, 'dry' = practice mode). Same logic
+  // as the AdminExports card.
+  const [noticesLight, setNoticesLight] = useState({ status: 'loading', mode: null });
 
   useEffect(() => {
     // loading starts true and the effect runs once — no synchronous resets
@@ -1174,7 +1184,7 @@ export default function AdminPanel() {
     let cancelled = false;
     supabase
       .from('app_settings')
-      .select('school_name, late_cutoff, det_size, match_threshold, autorestart_ai, classroom_label, absence_email_enabled, absence_email_cutoff, absence_email_last_sent')
+      .select('school_name, late_cutoff, det_size, match_threshold, autorestart_ai, classroom_label, late_notice_enabled, late_notice_time, absent_notice_enabled, absent_notice_time')
       .eq('id', 1)
       .maybeSingle()
       .then(({ data, error: queryError }) => {
@@ -1192,10 +1202,13 @@ export default function AdminPanel() {
             match_threshold: data.match_threshold ?? SETTINGS_DEFAULTS.match_threshold,
             classroom_label: data.classroom_label ?? SETTINGS_DEFAULTS.classroom_label,
             autorestart_ai: data.autorestart_ai ?? SETTINGS_DEFAULTS.autorestart_ai,
-            absence_email_enabled: data.absence_email_enabled ?? SETTINGS_DEFAULTS.absence_email_enabled,
-            absence_email_cutoff: (data.absence_email_cutoff || SETTINGS_DEFAULTS.absence_email_cutoff).slice(0, 5),
+            // Notice times come back from the `time`-like text columns as
+            // 'HH:MM:SS' (or null); the time input only accepts 'HH:MM'.
+            late_notice_enabled: data.late_notice_enabled ?? SETTINGS_DEFAULTS.late_notice_enabled,
+            late_notice_time: (data.late_notice_time || SETTINGS_DEFAULTS.late_notice_time).slice(0, 5),
+            absent_notice_enabled: data.absent_notice_enabled ?? SETTINGS_DEFAULTS.absent_notice_enabled,
+            absent_notice_time: (data.absent_notice_time || SETTINGS_DEFAULTS.absent_notice_time).slice(0, 5),
           });
-          setDigestLastSent(data.absence_email_last_sent ?? null);
         }
         // No row yet → keep the defaults in the form; saving will report
         // honestly that the record is missing from the database until
@@ -1213,16 +1226,16 @@ export default function AdminPanel() {
     let cancelled = false;
     const token = session?.access_token;
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    fetch(apiUrl('/api/digest/mode'), { headers })
+    fetch(apiUrl('/api/notices/mode'), { headers })
       .then(r => (r.ok ? r.json() : null))
       .then(d => {
         if (cancelled) return;
-        if (d && typeof d.mode === 'string') setDigestLight({ status: 'ok', mode: d.mode });
-        else setDigestLight({ status: 'failed', mode: null });
+        if (d && typeof d.mode === 'string') setNoticesLight({ status: 'ok', mode: d.mode });
+        else setNoticesLight({ status: 'failed', mode: null });
       })
       .catch(() => {
         if (cancelled) return;
-        setDigestLight({ status: 'failed', mode: null });
+        setNoticesLight({ status: 'failed', mode: null });
       });
     return () => { cancelled = true; };
   }, [session?.access_token]);
@@ -1236,6 +1249,16 @@ export default function AdminPanel() {
       toast('School name cannot be empty.', 'error');
       return;
     }
+    // Attendance notices: a switch that is on must carry a send time, or the
+    // back-end tick has nothing to fire at. Refused before anything is saved.
+    if (settingsForm.late_notice_enabled && !settingsForm.late_notice_time) {
+      toast('Turn the switch off or type a time for late arrivals.', 'error');
+      return;
+    }
+    if (settingsForm.absent_notice_enabled && !settingsForm.absent_notice_time) {
+      toast('Turn the switch off or type a time for absences.', 'error');
+      return;
+    }
     setSettingsSaving(true);
     const payload = {
       school_name: settingsForm.school_name.trim(),
@@ -1244,8 +1267,10 @@ export default function AdminPanel() {
       match_threshold: Number(settingsForm.match_threshold),
       classroom_label: settingsForm.classroom_label,
       autorestart_ai: Boolean(settingsForm.autorestart_ai),
-      absence_email_enabled: Boolean(settingsForm.absence_email_enabled),
-      absence_email_cutoff: settingsForm.absence_email_cutoff || SETTINGS_DEFAULTS.absence_email_cutoff,
+      late_notice_enabled: Boolean(settingsForm.late_notice_enabled),
+      late_notice_time: settingsForm.late_notice_time || '',
+      absent_notice_enabled: Boolean(settingsForm.absent_notice_enabled),
+      absent_notice_time: settingsForm.absent_notice_time || '',
     };
     const { data, error: updateError } = await supabase
       .from('app_settings')
@@ -1271,53 +1296,6 @@ export default function AdminPanel() {
   const handleResetSettings = () => {
     setSettingsForm({ ...SETTINGS_DEFAULTS });
     toast('Form reset to defaults. Click Save Settings to keep them.', 'info');
-  };
-
-  // --- Parent absence email digest: manual run (POST /api/digest/run) ---
-  // Admin-only server endpoint; this sends real emails once a sending
-  // password is configured, so it sits behind the same confirm-dialog
-  // pattern as the delete-user action.
-  const handleCancelDigestRun = () => {
-    if (digestRunning) return;
-    setDigestConfirmOpen(false);
-  };
-
-  const handleRunDigest = async () => {
-    if (!session?.access_token) {
-      toast('You must be signed in as an admin to do that.', 'error');
-      setDigestConfirmOpen(false);
-      return;
-    }
-
-    setDigestRunning(true);
-    setDigestResult(null);
-    try {
-      const res = await fetch(apiUrl('/api/digest/run'), {
-        method: 'POST',
-        headers: apiHeaders(),
-      });
-
-      if (!res.ok) {
-        const msg = await parseApiError(res);
-        toast(msg, 'error');
-        setDigestRunning(false);
-        setDigestConfirmOpen(false);
-        return;
-      }
-
-      const body = await res.json().catch(() => null);
-      setDigestResult(readDigestRunResult(body));
-      setDigestRunning(false);
-      setDigestConfirmOpen(false);
-      toast(body?.dryRun === true || body?.dry_run === true
-        ? 'Digest dry run finished — no email was sent.'
-        : 'Digest sent.', 'success');
-    } catch (err) {
-      console.error('digest run failed', err);
-      toast('Could not reach the server. Is the API running?', 'error');
-      setDigestRunning(false);
-      setDigestConfirmOpen(false);
-    }
   };
 
   // Server uptime from GET /api/health uptimeSeconds, e.g. '4h 12m'.
@@ -1370,19 +1348,20 @@ export default function AdminPanel() {
     ? aiProcDetail.autorestartEnabled
     : Boolean(settingsForm.autorestart_ai);
 
-  // F9 light: green only for the real sending modes, yellow for practice
-  // mode, red when the status could not be read at all (same wording and
-  // defaults as the AdminExports card).
-  let digestLightKind = 'yellow';
-  let digestLightText = 'Practice mode: emails are only logged';
-  if (digestLight.status === 'loading') {
-    digestLightText = 'Checking the sending status';
-  } else if (digestLight.status === 'failed') {
-    digestLightKind = 'red';
-    digestLightText = 'Could not read the sending status.';
-  } else if (digestLight.mode === 'smtp' || digestLight.mode === 'live') {
-    digestLightKind = 'green';
-    digestLightText = 'Emails are really sending';
+  // F9 light: green only for the real sending modes ('smtp' Gmail and
+  // 'brevo' both really send), yellow for practice mode, red when the
+  // status could not be read at all (same wording and defaults as the
+  // AdminExports card).
+  let noticesLightKind = 'yellow';
+  let noticesLightText = 'Practice mode: emails are only logged';
+  if (noticesLight.status === 'loading') {
+    noticesLightText = 'Checking the sending status';
+  } else if (noticesLight.status === 'failed') {
+    noticesLightKind = 'red';
+    noticesLightText = 'Could not read the sending status.';
+  } else if (noticesLight.mode === 'smtp' || noticesLight.mode === 'brevo') {
+    noticesLightKind = 'green';
+    noticesLightText = 'Emails are really sending';
   }
 
   // F8: homeroom candidates for the deactivate dialog's selects: every
@@ -1491,6 +1470,15 @@ export default function AdminPanel() {
                   <option value="parent">Parent</option>
                 </select>
               </div>
+              <button
+                className="btn btn-outline"
+                onClick={handleExportCsv}
+                disabled={profilesLoading || searchedUsers.length === 0}
+                title="Download the user list as a CSV file"
+                aria-label="Export the user list as CSV"
+              >
+                <Download size={16} /> Export CSV
+              </button>
               {isAdmin && (
                 <button className="btn btn-yellow" onClick={handleOpenAddUser}><Plus size={16} /> Add User</button>
               )}
@@ -1724,68 +1712,77 @@ export default function AdminPanel() {
                 </div>
 
                 <div className="settings-section">
-                  <h3>Parent Emails</h3>
-                  <div className="form-group">
-                    <label className="admin-check">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(settingsForm.absence_email_enabled)}
-                        onChange={e => setSettingsForm(f => ({ ...f, absence_email_enabled: e.target.checked }))}
-                        disabled={!isAdmin || settingsSaving}
-                      />
-                      <span>Parent absence emails</span>
-                    </label>
-                    {/* F9: sending-status light, same logic and wording as
-                        the AdminExports card (green = real sending, yellow
-                        = practice mode, red = status unreadable). */}
-                    <p className="admin-digest-light" role="status">
-                      <span className={`admin-digest-dot is-${digestLightKind}`} aria-hidden="true" />
-                      {digestLightText}
-                    </p>
-                    <p className="admin-check-note">
-                      Each school day at the send time, every parent linked to
-                      an absent child gets one email listing that day's
-                      absences. Until a sending account is configured, a
-                      manual run only reports what would be sent.
-                    </p>
-                  </div>
-                  <div className="form-group">
-                    <label>Daily send time</label>
-                    <input
-                      type="time"
-                      value={settingsForm.absence_email_cutoff}
-                      onChange={e => setSettingsForm(f => ({ ...f, absence_email_cutoff: e.target.value }))}
-                      disabled={!isAdmin || settingsSaving}
-                    />
-                  </div>
-                  {digestLastSent != null && (
-                    <div className="form-group">
-                      <label>Last digest sent</label>
-                      <p className="admin-check-note">{formatDate(digestLastSent)}</p>
-                    </div>
-                  )}
-                  {isAdmin && (
-                    <div className="form-group">
-                      <button
-                        className="btn btn-outline"
-                        onClick={() => setDigestConfirmOpen(true)}
-                        disabled={digestRunning || settingsSaving}
-                      >
-                        Run digest now
-                      </button>
+                  <h3>Attendance notices to parents</h3>
+                  <div className="admin-notice-blocks">
+                    <div className="admin-notice-block">
+                      <div className="form-group">
+                        <label className="admin-check">
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            checked={Boolean(settingsForm.late_notice_enabled)}
+                            onChange={e => setSettingsForm(f => ({ ...f, late_notice_enabled: e.target.checked }))}
+                            disabled={!isAdmin || settingsSaving}
+                          />
+                          <span>Late arrivals</span>
+                        </label>
+                      </div>
+                      <div className="form-group">
+                        <label htmlFor="admin-notice-late-time">Send time</label>
+                        <input
+                          id="admin-notice-late-time"
+                          type="time"
+                          value={settingsForm.late_notice_time}
+                          onChange={e => setSettingsForm(f => ({ ...f, late_notice_time: e.target.value }))}
+                          disabled={!isAdmin || settingsSaving || !settingsForm.late_notice_enabled}
+                        />
+                      </div>
                       <p className="admin-check-note">
-                        Sends today's digest immediately, outside the daily
-                        schedule.
+                        At this time, the bell notification and the email go
+                        to the parents together.
                       </p>
-                      {digestResult && (
-                        <p className="digest-run-result">
-                          {digestResult.dryRun
-                            ? `Dry run — would email ${digestResult.recipients ?? '?'} parent(s) today. No email sent: configure the sending account to go live.`
-                            : `Digest sent to ${digestResult.sent ?? '?'} parent(s).`}
-                        </p>
-                      )}
                     </div>
-                  )}
+
+                    <div className="admin-notice-block">
+                      <div className="form-group">
+                        <label className="admin-check">
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            checked={Boolean(settingsForm.absent_notice_enabled)}
+                            onChange={e => setSettingsForm(f => ({ ...f, absent_notice_enabled: e.target.checked }))}
+                            disabled={!isAdmin || settingsSaving}
+                          />
+                          <span>Absences</span>
+                        </label>
+                      </div>
+                      <div className="form-group">
+                        <label htmlFor="admin-notice-absent-time">Send time</label>
+                        <input
+                          id="admin-notice-absent-time"
+                          type="time"
+                          value={settingsForm.absent_notice_time}
+                          onChange={e => setSettingsForm(f => ({ ...f, absent_notice_time: e.target.value }))}
+                          disabled={!isAdmin || settingsSaving || !settingsForm.absent_notice_enabled}
+                        />
+                      </div>
+                      <p className="admin-check-note">
+                        At this time, the bell notification and the email go
+                        to the parents together.
+                      </p>
+                      <p className="admin-check-note">
+                        Pupils with no mark in a class that has marks are
+                        marked absent at this time.
+                      </p>
+                    </div>
+                  </div>
+                  {/* Sending-status light, same logic and wording as the
+                      AdminExports card (green = real sending, yellow =
+                      practice mode, red = status unreadable). */}
+                  <p className="admin-notice-light" role="status">
+                    <span className={`admin-notice-dot is-${noticesLightKind}`} aria-hidden="true" />
+                    {noticesLightText}
+                  </p>
                 </div>
               </div>
               <p className="settings-hint">
@@ -2430,32 +2427,6 @@ export default function AdminPanel() {
             </div>
             <div className="admin-modal-footer">
               <button className="btn btn-primary" onClick={handleCloseTempPassword}>Close</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* RUN DIGEST CONFIRMATION — same compact dialog pattern as the
-          delete-user dialog (user-delete-message is reused for the identical
-          message typography); it guards POST /api/digest/run, which sends
-          real parent emails once a sending account is configured. */}
-      {digestConfirmOpen && (
-        <div className="modal-overlay digest-run-modal" onClick={handleCancelDigestRun}>
-          <div className="modal digest-run-modal-card" onClick={e => e.stopPropagation()}>
-            <div className="admin-modal-header">
-              <h2>Run digest now?</h2>
-              <button className="modal-close-btn" onClick={handleCancelDigestRun} disabled={digestRunning}><X size={20} /></button>
-            </div>
-            <p className="user-delete-message">
-              Runs today's absence digest immediately. Once a sending account
-              is configured this emails <strong>real parents</strong>; until
-              then the server only reports a dry run.
-            </p>
-            <div className="admin-modal-footer">
-              <button className="btn btn-outline" onClick={handleCancelDigestRun} disabled={digestRunning}>Cancel</button>
-              <button className="btn btn-green" onClick={handleRunDigest} disabled={digestRunning}>
-                {digestRunning ? 'Running...' : 'Run Digest'}
-              </button>
             </div>
           </div>
         </div>

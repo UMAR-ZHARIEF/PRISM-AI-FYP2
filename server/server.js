@@ -193,11 +193,11 @@ if (SUPABASE_URL && SUPABASE_SECRET_KEY) {
   console.warn('[Supabase] DISABLED — missing SUPABASE_URL or SUPABASE_SECRET_KEY env. Detections will be in-memory only.');
 }
 
-// Parent-absence email digest (server/email-digest.js): share the
-// service-role client above; without Supabase the digest's run returns a
-// guarded error result and the scheduler below stays idle.
-const emailDigest = require('./email-digest');
-emailDigest.init(supabase);
+// Attendance notices to parents (server/attendance-notices.js): share the
+// service-role client above; without Supabase the run returns a guarded
+// error result and the scheduler below stays idle.
+const attendanceNotices = require('./attendance-notices');
+attendanceNotices.init(supabase);
 
 // Feeling-reading consent gate (decision A2, server/feelingConsent.js):
 // share the service-role client above; without Supabase every lookup
@@ -223,13 +223,6 @@ const SETTINGS_DEFAULTS = Object.freeze({
   // decision 2026-10-21: a crashed recognizer respawns by itself unless an
   // admin turns it off here.
   autorestart_ai: true,
-  // Daily parent-absence email digest knobs (migration 0016, read by the
-  // scheduler below and server/email-digest.js). last_sent defaults to
-  // null = "no digest has completed yet"; the digest sets it to today's
-  // LOCAL date after a completed run (dry run included).
-  absence_email_enabled: true,
-  absence_email_cutoff: '09:30',
-  absence_email_last_sent: null,
 });
 const SETTINGS_TTL_MS = 60 * 1000;
 const settingsCache = { values: { ...SETTINGS_DEFAULTS }, fetchedAt: 0 };
@@ -241,7 +234,7 @@ async function getAppSettings() {
   try {
     const { data, error } = await supabase
       .from('app_settings')
-      .select('school_name, late_cutoff, det_size, match_threshold, autorestart_ai, classroom_label, absence_email_enabled, absence_email_cutoff, absence_email_last_sent')
+      .select('school_name, late_cutoff, det_size, match_threshold, autorestart_ai, classroom_label')
       .eq('id', 1)
       .maybeSingle();
     if (error) throw error;
@@ -253,9 +246,6 @@ async function getAppSettings() {
         match_threshold: data.match_threshold ?? SETTINGS_DEFAULTS.match_threshold,
         classroom_label: data.classroom_label ?? SETTINGS_DEFAULTS.classroom_label,
         autorestart_ai: data.autorestart_ai ?? SETTINGS_DEFAULTS.autorestart_ai,
-        absence_email_enabled: data.absence_email_enabled ?? SETTINGS_DEFAULTS.absence_email_enabled,
-        absence_email_cutoff: data.absence_email_cutoff ?? SETTINGS_DEFAULTS.absence_email_cutoff,
-        absence_email_last_sent: data.absence_email_last_sent ?? SETTINGS_DEFAULTS.absence_email_last_sent,
       };
     }
   } catch (e) {
@@ -1763,9 +1753,16 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
             if (ctx.class_section?.homeroom_teacher_id) {
               recipients.add(ctx.class_section.homeroom_teacher_id);
             }
-            (ctx.parent_links || []).forEach((link) => {
-              if (link.parent_id) recipients.add(link.parent_id);
-            });
+            // User decision 2026-12-27: a camera 'late' mark rings the bell
+            // of the homeroom teacher ONLY. The parents get their bell and
+            // their email together, at the time the administrator set (the
+            // attendance notices module does that). A 'present' mark keeps
+            // today's instant bell to the homeroom teacher and the parents.
+            if (status === 'present') {
+              (ctx.parent_links || []).forEach((link) => {
+                if (link.parent_id) recipients.add(link.parent_id);
+              });
+            }
 
             if (recipients.size > 0) {
               const title = `${ctx.full_name} marked ${status}`;
@@ -2804,28 +2801,9 @@ app.get('/api/admin/users/list', requireAdmin, async (req, res) => {
   }
 });
 
-// POST /api/digest/run — manual "send today's absence digest now" trigger.
-// Admin only (teachers/parents get 403 from the middleware): it can force a
-// real email blast. force=true skips the once-per-day marker check (a second
-// forced run re-sends the same absences, by design, for demos/tests) but the
-// marker is still updated afterwards. Returns the digest run result JSON
-// (dryRun/bodies when GMAIL_APP_PASSWORD is unset). Never throws: send and
-// DB failures come back inside the JSON per the email-digest contract.
-app.post('/api/digest/run', requireAdmin, async (req, res) => {
-  try {
-    const result = await emailDigest.runAbsenceDigest({ force: true });
-    res.json(result);
-  } catch (e) {
-    console.error('[digest] endpoint failed:', e);
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-// Email mode for the admin panel (fix run 2026-12-06): "smtp" when the app password is set, "dry" otherwise.
-// It reports the mode only; no value, address or password ever leaves the server.
 // ── School holidays (migration 0022, package A4) ──────────────────────────
-// Dates on which school is closed: the absence email digest skips them and
-// the School Calendar page maintains the list. Staff read, admin write
-// (the table's RLS policies mirror this split).
+// Dates on which school is closed: the School Calendar page maintains the
+// list. Staff read, admin write (the table's RLS policies mirror this split).
 
 // GET /api/school/holidays?from=YYYY-MM-DD&to=YYYY-MM-DD: the holiday list
 // ordered by date, with optional inclusive date filters.
@@ -3243,9 +3221,12 @@ app.get('/api/admin/export/engagement.csv', requireAdmin, async (req, res) => {
 // 1000-row API cap over the unique date+student_id order). Both dates are
 // optional local dates: a missing end defaults on its own (To to today,
 // From to 30 days back), so no dates at all means the last 30 days up to
-// today. A record with no marker is an AI camera check-in (marked_by null,
-// see the AI insert), exported as "camera"; otherwise the marker's name
-// comes through the table's only profiles link.
+// today. A record with no marker (marked_by null) is either an AI camera
+// check-in (the AI insert stamps notes starting with "AI detection") or an
+// automatic absent row from the notices run (notes start the module's
+// AUTO_ABSENT_NOTE_PREFIX): the export shows "automatic" for the latter so a
+// no-mark-by-time row is not read as a camera check-in. Any other record
+// shows the marker's name through the table's only profiles link.
 app.get('/api/admin/export/attendance.csv', requireAdmin, async (req, res) => {
   try {
     let from = String(req.query.from || '').trim();
@@ -3300,7 +3281,8 @@ app.get('/api/admin/export/attendance.csv', requireAdmin, async (req, res) => {
         r.student?.class_section?.name ?? '',
         r.status,
         r.arrival_time ?? '',
-        r.marker?.full_name || 'camera',
+        r.marker?.full_name
+          || ((r.notes ?? '').startsWith(attendanceNotices.AUTO_ABSENT_NOTE_PREFIX) ? 'automatic' : 'camera'),
         r.notes ?? '',
       ]),
     ));
@@ -3737,8 +3719,12 @@ app.post('/api/student-photos/links', requireStaff, async (req, res) => {
   }
 });
 
-app.get('/api/digest/mode', requireAdmin, (req, res) => {
-  res.json({ mode: process.env.GMAIL_APP_PASSWORD ? 'smtp' : 'dry' });
+// Email sending mode for the admin panel: "brevo" when BREVO_API_KEY is
+// set, "smtp" when only GMAIL_APP_PASSWORD is set, "dry" when neither (the
+// notices log the emails instead of sending). It reports the mode only; no
+// value, address or password ever leaves the server.
+app.get('/api/notices/mode', requireAdmin, (req, res) => {
+  res.json({ mode: process.env.BREVO_API_KEY ? 'brevo' : process.env.GMAIL_APP_PASSWORD ? 'smtp' : 'dry' });
 });
 
 // ── AI Process Management ────────────────────────────────────────────────
@@ -6037,40 +6023,31 @@ app.get('/api/ai/enroll/stream', async (req, res) => {
     .pipe(res);
 });
 
-// ── Parent Absence Email Digest — in-process scheduler ────────────────────
+// ── Attendance notices to parents: in-process scheduler ────────────────────
 // The Express process is long-lived, so this top-level 60s interval is the
-// whole scheduler (no OS cron, no extra process). Every tick re-reads the
-// 60s-cached getAppSettings(), so the admin toggle and cutoff are
-// live-editable from the Admin Panel with at most a 60s delay. Fires the
-// digest at most once per local school day: enabled + local time past the
-// cutoff + the last_sent marker (migration 0016) not yet today. The marker
-// re-check inside runAbsenceDigest() is the authoritative one; this cached
-// check is just the cheap pre-filter. digestInFlight guarantees only one
-// run is ever in flight, whatever a tick or an overlapping force run does.
-let digestInFlight = false;
+// whole scheduler (no OS cron, no extra process). Every tick hands over to
+// attendanceNotices.runNotices(), which reads its settings fresh from
+// app_settings id=1 (the two switches and their times) and is idempotent,
+// so the interval is just the one-minute drumbeat: a mark made after the
+// time, or a later correction, is noticed on the next tick. noticesInFlight
+// guarantees only one run is ever in flight. A tick that sent nothing stays
+// silent; a tick that did something logs one [notices] line with the
+// returned fields.
+let noticesInFlight = false;
 setInterval(() => {
-  if (digestInFlight) return;
-  digestInFlight = true;
+  if (noticesInFlight) return;
+  noticesInFlight = true;
   (async () => {
     try {
-      const settings = await getAppSettings();
-      if (!settings.absence_email_enabled) return;
-      const now = new Date();
-      const cutoff = settings.absence_email_cutoff;
-      if (!/^\d{2}:\d{2}$/.test(cutoff || '')) {
-        console.warn(`[digest] scheduler: invalid cutoff '${cutoff}' — tick skipped (fix the setting)`);
-        return;
+      const r = await attendanceNotices.runNotices();
+      if (r && (r.autoAbsent > 0 || r.corrected > 0
+        || r.late.bells + r.late.emails + r.absent.bells + r.absent.emails > 0)) {
+        console.log(`[notices] day=${r.day} autoAbsent=${r.autoAbsent} late.bells=${r.late.bells} late.emails=${r.late.emails} absent.bells=${r.absent.bells} absent.emails=${r.absent.emails} corrected=${r.corrected}`);
       }
-      const hh = String(now.getHours()).padStart(2, '0');
-      const mm = String(now.getMinutes()).padStart(2, '0');
-      if (`${hh}:${mm}` < cutoff) return;
-      if (settings.absence_email_last_sent === localDateStr(now)) return;
-      console.log('[digest] scheduler: cutoff passed: handing over to the step (the step checks the marker)');
-      await emailDigest.runAbsenceDigest();
     } catch (e) {
-      console.warn('[digest] scheduler tick failed (will retry next tick):', e.message);
+      console.warn('[notices] scheduler tick failed (will retry next tick):', e.message);
     } finally {
-      digestInFlight = false;
+      noticesInFlight = false;
     }
   })();
 }, 60 * 1000);
@@ -6094,7 +6071,7 @@ app.listen(PORT, () => {
   console.log('    PATCH  /api/admin/users/:id  → Update user  (admin)');
   console.log('    DELETE /api/admin/users/:id  → Delete user  (admin)');
   console.log('    GET    /api/admin/users/list → List users + emails (admin)');
-  console.log('    POST   /api/digest/run      → Send absence digest now (admin)');
+  console.log('    GET    /api/notices/mode     → Email sending mode (admin)');
   console.log('    GET    /api/ai/process       → AI child process state');
   console.log('    DELETE /api/ai/process       → Force-kill orphan AI (admin)');
   console.log('    GET    /api/ai/enrolled      → Face-enrollment list (staff)');

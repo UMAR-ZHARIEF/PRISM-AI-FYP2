@@ -54,6 +54,9 @@ function isSidebarLinkActive(link, currentPath) {
 
 export default function DashboardLayout() {
   const [selectedYear, setSelectedYear] = useState(null);
+  // The counter rises on every change made in the top bar, so a page that
+  // writes the year itself can tell its own write from a later one.
+  const [yearChangeCount, setYearChangeCount] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia('(max-width: 768px)').matches);
 
   useEffect(() => {
@@ -241,7 +244,7 @@ export default function DashboardLayout() {
                   <select
                     className="year-dropdown"
                     value={selectedYear ?? ''}
-                    onChange={(e) => setSelectedYear(e.target.value ? Number(e.target.value) : null)}
+                    onChange={(e) => { setYearChangeCount(c => c + 1); setSelectedYear(e.target.value ? Number(e.target.value) : null); }}
                   >
                     <option value="">All My Classes ({teacherClassSections.length})</option>
                     {teacherYears.map(yn => {
@@ -262,7 +265,7 @@ export default function DashboardLayout() {
                 <select
                   className="year-dropdown"
                   value={selectedYear ?? ''}
-                  onChange={(e) => setSelectedYear(e.target.value ? Number(e.target.value) : null)}
+                  onChange={(e) => { setYearChangeCount(c => c + 1); setSelectedYear(e.target.value ? Number(e.target.value) : null); }}
                   disabled={yearsLoading && years.length === 0}
                 >
                   <option value="">{yearsLoading && years.length === 0 ? 'Loading…' : 'All Years'}</option>
@@ -326,7 +329,7 @@ export default function DashboardLayout() {
         </header>
 
         <main className="dashboard-content">
-          <YearContext.Provider value={{ selectedYear, setSelectedYear, yearChoices, allYearsLabel, yearChoicesShown }}>
+          <YearContext.Provider value={{ selectedYear, setSelectedYear, yearChangeCount, yearChoices, allYearsLabel, yearChoicesShown }}>
             <ScopeContext.Provider value={{ scope, setScope }}>
               <Outlet />
             </ScopeContext.Provider>

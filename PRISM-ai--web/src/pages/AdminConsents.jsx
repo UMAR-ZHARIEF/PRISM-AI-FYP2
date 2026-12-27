@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { Download } from 'lucide-react';
+import Papa from 'papaparse';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { apiUrl } from '../lib/api';
 import './AdminConsents.css';
@@ -179,6 +181,42 @@ export default function AdminConsents() {
   // Card titles: the list total, or "x of y" while a filter is active.
   const countLabel = (filtered, total) => (filterActive ? `${filtered.length} of ${total.length}` : `${filtered.length}`);
 
+  // Export all three filtered lists into one file. The leading List column
+  // says which card each row came from; Answer carries the answered-on date
+  // for the yes rows and the No/Withdrawn wording for the no rows, and is
+  // blank for pupils who have not answered. The search, year and class
+  // filters apply because these are exactly the arrays the tables render.
+  const handleExportCsv = () => {
+    const rowsFor = (listName, rows, answerFor) => rows.map((row) => ({
+      'List': listName,
+      'Pupil': row.full_name ?? '',
+      'Year': row.year_num != null ? `Year ${row.year_num}` : '',
+      'Class': row.class_name ?? '',
+      'Parent': row.parent_name ?? '',
+      'Phone': row.parent_phone ?? '',
+      'Answer': answerFor(row),
+    }));
+    const csvData = [
+      ...rowsFor('Said yes', yesRows, (row) => shortDate(row.decided_at) ?? ''),
+      ...rowsFor('Said no', noFiltered, (row) => row.answer),
+      ...rowsFor('Not answered', pendingRows, () => ''),
+    ];
+    if (csvData.length === 0) {
+      return;
+    }
+    const csv = Papa.unparse(csvData);
+    // Prepend a UTF-8 BOM so Excel opens it with the right encoding.
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `prism-ai-consents-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="adminconsents-page">
       <div className="page-header">
@@ -260,6 +298,16 @@ export default function AdminConsents() {
                 ))}
                 <button type="button" className="btn btn-outline" onClick={clearFilters}>
                   Clear filters
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={handleExportCsv}
+                  disabled={fetchState !== 'ok' || yesRows.length + noFiltered.length + pendingRows.length === 0}
+                  title="Download the consent lists as a CSV file"
+                  aria-label="Export the consent lists as CSV"
+                >
+                  <Download size={16} /> Export CSV
                 </button>
               </div>
             </div>

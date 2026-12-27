@@ -464,27 +464,6 @@
   color: var(--ink-soft);
 }
 
-/* Parent absence email digest (settings tab): compact result line of the
-   manual POST /api/digest/run, kept next to its Run digest now button. */
-.digest-run-result {
-  margin: 10px 0 0;
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink);
-  background: var(--paper-light);
-  border: 2px dashed rgba(31, 26, 18, 0.35);
-  clip-path: var(--cut-2);
-  padding: 8px 10px;
-}
-
-/* Run-digest confirmation dialog: same compact card width as the
-   delete-user dialog (the .modal base and .user-delete-message typography
-   are reused as-is in AdminPanel.jsx). */
-.digest-run-modal-card {
-  max-width: 460px;
-}
-
 /* ==========================================================================
    LOGS — timeline list
    ========================================================================== */
@@ -1416,9 +1395,28 @@
   outline: none;
 }
 
-/* F9: sending-status light under the Parent absence emails line, copied
-   from the AdminExports card (adminexports-light-line / adminexports-dot). */
-.admin-digest-light {
+/* Attendance notices to parents (settings tab): two blocks, one per notice
+   kind, side by side from a 900 px viewport and stacked below it. Each
+   block carries its switch, its send time and its explanation line. */
+.admin-notice-blocks {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+.admin-notice-block {
+  padding: 12px;
+  background: var(--paper-light);
+  border: 2px dashed rgba(31, 26, 18, 0.3);
+  clip-path: var(--cut-2);
+}
+@media (min-width: 900px) {
+  .admin-notice-blocks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Sending-status light under the two notice blocks, same wording logic as
+   the AdminExports card (adminexports-light-line / adminexports-dot).
+   Green covers both real sending modes: 'smtp' (Gmail) and 'brevo'. */
+.admin-notice-light {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1427,16 +1425,16 @@
   color: var(--ink);
   margin: 8px 0 0;
 }
-.admin-digest-dot {
+.admin-notice-dot {
   width: 14px;
   height: 14px;
   border-radius: 50%;
   flex-shrink: 0;
   border: 2px solid rgba(31, 26, 18, 0.25);
 }
-.admin-digest-dot.is-green  { background: var(--green); }
-.admin-digest-dot.is-yellow { background: var(--yellow); }
-.admin-digest-dot.is-red    { background: var(--red); }
+.admin-notice-dot.is-green  { background: var(--green); }
+.admin-notice-dot.is-yellow { background: var(--yellow); }
+.admin-notice-dot.is-red    { background: var(--red); }
 
 /* F8: deactivate dialog homeroom reassignment lines. */
 .admin-reassign-block { margin: 4px 0 6px; }

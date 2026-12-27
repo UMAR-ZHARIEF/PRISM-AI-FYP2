@@ -365,6 +365,16 @@
   margin: 0;
 }
 
+/* === AUTOMATIC ABSENT NOTE (package E: the auto-absent row says so) === */
+/* Sibling of slip-camera-note: same shape, but the row stays editable, so
+   the note only explains the provenance instead of announcing a lock. */
+.slip-auto-note {
+  width: 100%;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 2px dashed var(--paper-deep);
+}
+
 /* === TOGGLE BUTTONS ====================================== */
 .toggle-group {
   display: flex;
@@ -467,6 +477,7 @@
   .toggle-btn { flex: 1; justify-content: center; }
   .toggle-btn span { display: none; }
   .slip-camera-note { padding-top: 10px; }
+  .slip-auto-note { padding-top: 10px; }
   .slip-camera-line { font-size: 13px; }
   .class-picker-grid { grid-template-columns: 1fr; }
 }

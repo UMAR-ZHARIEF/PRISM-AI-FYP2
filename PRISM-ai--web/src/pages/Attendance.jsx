@@ -13,6 +13,20 @@ import useAttendance from '../hooks/useAttendance';
 import useMarkAttendance from '../hooks/useMarkAttendance';
 import './Attendance.css';
 
+// Package E: the camera's notes prefix is the only camera signal. The
+// camera write stores notes "AI detection from ..." with marked_by null
+// (server.js); the attendance notices service stores "Automatically marked
+// absent: no mark by HH:MM". Both rows have marked_by null, so the notes
+// prefix is the signal that tells them apart.
+const CAMERA_NOTE_PREFIX = 'AI detection';
+const AUTO_ABSENT_NOTE_PREFIX = 'Automatically marked absent';
+
+// The HH:MM inside an automatic absent note, for the line under the row.
+function autoAbsentTime(notes) {
+  const m = String(notes || '').match(/no mark by (\d{1,2}:\d{2})/);
+  return m ? m[1] : '';
+}
+
 const classWordColor = {
   Bestari: 'b',
   Bijak: 'r',
@@ -416,6 +430,13 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
     });
     return map;
   }, [existingRecords]);
+  const dbRecords = useMemo(() => {
+    const map = {};
+    (existingRecords || []).forEach(r => {
+      if (r.student_id) map[r.student_id] = r;
+    });
+    return map;
+  }, [existingRecords]);
   const dbArrivalTimes = useMemo(() => {
     const map = {};
     (existingRecords || []).forEach(r => {
@@ -446,27 +467,7 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
     [dbArrivalTimes, arrivalOverrides]
   );
 
-  // D-J1-1: the local `submitted` flag below is client-only state, so a page
-  // reload silently unlocked a submitted class-day (marks persisted, Submit
-  // re-enabled). Submit is only reachable once every student is marked, and
-  // it persists every marked student, so "every student in the class has a
-  // DB record for this date" is exactly the persisted submitted state. The
-  // page already fetches those records, so derive the lock from them.
-  const dbSubmitted = useMemo(
-    function deriveSubmittedFromDb() {
-      return students.length > 0 && students.every(s => Boolean(dbStatuses[s.id]));
-    },
-    [students, dbStatuses]
-  );
-  // Locked either because the teacher just submitted this visit or, for
-  // TODAY only, because this class-day was already submitted earlier (DB
-  // state). Supervisor decision, package A2: the D-J1-1 hard lock is lifted
-  // for a PAST date so a fully marked past day can be corrected (item 26);
-  // the replace confirm below then guards every re-save over existing
-  // records, so nothing is overwritten silently (item 27). Today is
-  // unchanged: locked = submitted || dbSubmitted.
   const chosenDateIsPast = dateISO !== todayISODate();
-  const locked = submitted || (!chosenDateIsPast && dbSubmitted);
 
   // D3: recognise records written by the camera. The camera write stores
   // marked_by null (server.js, notes "AI detection from ...") while every
@@ -475,14 +476,69 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
   // came from the camera and must not be overwritten from this page. Past
   // days stay correctable through the replace confirm (items 26/27), so
   // the map only applies to the chosen day when it is today.
+  // Package E: marked_by null alone is no longer the camera signal, because
+  // the notices service also writes marked_by null rows. The camera is told
+  // apart by its notes prefix, and automatic rows get their own map below:
+  // they are NOT locked, the teacher corrects them right here.
   const cameraMarked = useMemo(() => {
     if (chosenDateIsPast) return {};
     const map = {};
     (existingRecords || []).forEach(r => {
-      if (r.student_id && !r.marked_by) map[r.student_id] = r;
+      if (
+        r.student_id &&
+        !r.marked_by &&
+        (r.notes || '').startsWith(CAMERA_NOTE_PREFIX)
+      ) map[r.student_id] = r;
     });
     return map;
   }, [existingRecords, chosenDateIsPast]);
+
+  // Package E: the automatic absent row (marked_by null, notes starting
+  // with AUTO_ABSENT_NOTE_PREFIX) is NOT locked: nobody submitted it and
+  // the teacher corrects it right here, so it gets its own map and none of
+  // the camera restrictions.
+  const autoMarked = useMemo(() => {
+    if (chosenDateIsPast) return {};
+    const map = {};
+    (existingRecords || []).forEach(r => {
+      if (
+        r.student_id &&
+        !r.marked_by &&
+        (r.notes || '').startsWith(AUTO_ABSENT_NOTE_PREFIX)
+      ) map[r.student_id] = r;
+    });
+    return map;
+  }, [existingRecords, chosenDateIsPast]);
+
+  // D-J1-1: the local `submitted` flag below is client-only state, so a page
+  // reload silently unlocked a submitted class-day (marks persisted, Submit
+  // re-enabled). Submit is only reachable once every student is marked, and
+  // it persists every marked student, so "every student in the class has a
+  // DB record for this date" is exactly the persisted submitted state. The
+  // page already fetches those records, so derive the lock from them.
+  // Package E: an automatic absent row (notes "Automatically marked absent",
+  // written by the notices service with marked_by null) does not count toward
+  // this lock: nobody submitted it, and when automatic rows are the only
+  // marks of the day the class must stay correctable. A camera-marked
+  // class-day still locks exactly as before. There is one row per student
+  // and date, so "has a record and it is not automatic" is safe.
+  const dbSubmitted = useMemo(
+    function deriveSubmittedFromDb() {
+      return students.length > 0 && students.every(s => {
+        const record = dbRecords[s.id];
+        return Boolean(record) && autoMarked[s.id] == null;
+      });
+    },
+    [students, dbRecords, autoMarked]
+  );
+  // Locked either because the teacher just submitted this visit or, for
+  // TODAY only, because this class-day was already submitted earlier (DB
+  // state). Supervisor decision, package A2: the D-J1-1 hard lock is lifted
+  // for a PAST date so a fully marked past day can be corrected (item 26);
+  // the replace confirm below then guards every re-save over existing
+  // records, so nothing is overwritten silently (item 27). Today is
+  // unchanged: locked = submitted || dbSubmitted.
+  const locked = submitted || (!chosenDateIsPast && dbSubmitted);
 
   const setStudentStatus = (studentId, status) => {
     setStatusOverrides(prev => ({ ...prev, [studentId]: status }));
@@ -614,7 +670,19 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
         'error'
       );
     } else {
-      setSubmitted(true);
+      // Package E: an untouched automatic row skipped by the toSave filter
+      // (handleSubmit) stays in the class after this save and the records
+      // refresh, and dbSubmitted does not count it, so the saved truth stays
+      // correctable. The page must match it: it locks only when no pupil
+      // still has an automatic row whose own status equals the status this
+      // save would have written for them (the same two values the toSave
+      // filter compares), otherwise Submitted and disabled buttons would
+      // contradict the unlocked DB state until a reload.
+      const untouchedAutoRemains = students.some(s => {
+        const autoRecord = autoMarked[s.id];
+        return Boolean(autoRecord) && statuses[s.id] === autoRecord.status;
+      });
+      if (!untouchedAutoRemains) setSubmitted(true);
       // Item 28: pupils without a student id are skipped, never counted as
       // failures; the success message names them when there were any.
       const skippedCount = students.filter(s => statuses[s.id] && !s.id).length;
@@ -644,7 +712,18 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
     // D3: rows already marked by the camera are skipped here too, so the
     // submit never overwrites a camera mark even though the row counts as
     // marked in the summary above.
-    const toSave = students.filter(s => statuses[s.id] && s.id && !cameraMarked[s.id]);
+    // Package E: an untouched automatic row is the system's record; saving
+    // it would turn it into a teacher mark nobody made. It is skipped only
+    // while the status the save would write (statuses[s.id], the same source
+    // saveMarks uses) is still the automatic row's own status; a row the
+    // teacher changed (status differs) is saved as today. Skipping it here
+    // also keeps its note and its non-locking role after the refresh below.
+    const toSave = students.filter(s => {
+      if (!statuses[s.id] || !s.id || cameraMarked[s.id]) return false;
+      const autoRecord = autoMarked[s.id];
+      if (autoRecord && statuses[s.id] === autoRecord.status) return false;
+      return true;
+    });
     if (toSave.length === 0) return;
 
     // Item 27: a second save over an already saved class-day is never
@@ -745,6 +824,13 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
             const cameraTime = cameraRecord && cameraRecord.arrival_time
               ? formatArrivalTime(cameraRecord.arrival_time)
               : null;
+            // Package E: provenance of an automatic absent row. Its buttons
+            // stay enabled (the teacher corrects it here); the note below
+            // shows only while the displayed status is still the automatic
+            // one, so it never contradicts a mark the teacher just changed.
+            const autoRecord = autoMarked[student.id] || null;
+            const autoNoteVisible = Boolean(autoRecord) && status === autoRecord.status;
+            const autoTime = autoRecord ? autoAbsentTime(autoRecord.notes) : '';
             const avatarColors = ['r', 'y', 'b', 'g', 'o'];
             const avatarColor = avatarColors[idx % avatarColors.length];
             const tapeSpots = ['tl', 'tr', 'br', 'bl'];
@@ -774,7 +860,9 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
                 <div className="slip-right">
                   <div className="toggle-group">
                     {/* D3: a camera-written row keeps its buttons visible but
-                        disabled; the note below says where the mark is from. */}
+                        disabled; the note below says where the mark is from.
+                        Package E: an automatic absent row is not disabled, its
+                        buttons work so the teacher can correct it. */}
                     <button
                       className={`toggle-btn toggle-present ${status === 'present' ? 'active' : ''}`}
                       onClick={() => !locked && !saving && !cameraRecord && setStudentStatus(student.id, 'present')}
@@ -811,6 +899,13 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
                     </p>
                     <p className="slip-camera-line">
                       {"To change it, use Edit today's record on the pupil's page."}
+                    </p>
+                  </div>
+                )}
+                {autoNoteVisible && (
+                  <div className="slip-auto-note">
+                    <p className="slip-camera-line">
+                      {`Marked absent automatically${autoTime ? ` (no mark by ${autoTime})` : ''}. Change it here if the pupil is in school.`}
                     </p>
                   </div>
                 )}
