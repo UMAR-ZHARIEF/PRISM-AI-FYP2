@@ -844,6 +844,8 @@ function reconcileAiPid() {
 // Verifies the caller's JWT (from `Authorization: Bearer <token>`), looks up
 // their profile via the service-role client, and only continues if role==='admin'.
 // Attaches { id, role } as req.actor for downstream handlers.
+// All four guards below refuse a deactivated account. They select '*' because
+// naming is_active would fail for everyone if migration 0024 is not applied.
 async function requireAdmin(req, res, next) {
   try {
     const auth = req.headers.authorization || '';
@@ -856,10 +858,11 @@ async function requireAdmin(req, res, next) {
 
     const { data: profile, error: pErr } = await supabase
       .from('profiles')
-      .select('id, role')
+      .select('*')
       .eq('id', userData.user.id)
       .maybeSingle();
     if (pErr || !profile) return res.status(403).json({ error: 'No profile' });
+    if (profile.is_active === false) return res.status(403).json({ error: 'Account deactivated' });
     if (profile.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
 
     req.actor = { id: profile.id, role: profile.role };
@@ -886,10 +889,11 @@ async function requireAdminOrTeacher(req, res, next) {
 
     const { data: profile, error: pErr } = await supabase
       .from('profiles')
-      .select('id, role')
+      .select('*')
       .eq('id', userData.user.id)
       .maybeSingle();
     if (pErr || !profile) return res.status(403).json({ error: 'No profile' });
+    if (profile.is_active === false) return res.status(403).json({ error: 'Account deactivated' });
     if (profile.role !== 'admin' && profile.role !== 'teacher') {
       return res.status(403).json({ error: 'Admin or teacher only' });
     }
@@ -919,10 +923,11 @@ async function requireStaff(req, res, next) {
 
     const { data: profile, error: pErr } = await supabase
       .from('profiles')
-      .select('id, role')
+      .select('*')
       .eq('id', userData.user.id)
       .maybeSingle();
     if (pErr || !profile) return res.status(403).json({ error: 'No profile' });
+    if (profile.is_active === false) return res.status(403).json({ error: 'Account deactivated' });
     if (!['admin', 'teacher'].includes(profile.role)) {
       return res.status(403).json({ error: 'Staff only' });
     }
@@ -951,10 +956,11 @@ async function requireTeacher(req, res, next) {
 
     const { data: profile, error: pErr } = await supabase
       .from('profiles')
-      .select('id, role')
+      .select('*')
       .eq('id', userData.user.id)
       .maybeSingle();
     if (pErr || !profile) return res.status(403).json({ error: 'No profile' });
+    if (profile.is_active === false) return res.status(403).json({ error: 'Account deactivated' });
     if (profile.role !== 'teacher') return res.status(403).json({ error: 'Teacher only' });
 
     req.actor = { id: profile.id, role: profile.role };
@@ -2688,8 +2694,9 @@ app.patch('/api/admin/users/:id/status', requireAdmin, async (req, res) => {
 // POST /api/admin/users/:id/signout: end a leaver's open session right after
 // a deactivation. Body: { access_token? }. The screen of a signed-in admin
 // cannot know another user's token, so when it is absent the call is skipped
-// ({ signed_out: false }): the session then ends when its token expires or at
-// the next blocked sign-in (the 0024 trigger).
+// ({ signed_out: false }) and the open session stays: it can keep renewing its
+// token, because the 0024 trigger blocks only new sign-ins. The guards above
+// (requireAdmin and the others) refuse a deactivated account on every request.
 app.post('/api/admin/users/:id/signout', requireAdmin, async (req, res) => {
   const { access_token } = req.body || {};
   if (!access_token || typeof access_token !== 'string') {
@@ -3696,7 +3703,9 @@ app.get('/api/admin/students/:studentId/consent-status', requireAdmin, async (re
 // ("student-photos/<id>.jpg"), which a browser <img> cannot load directly;
 // the service-role client below is the only holder of signing power, so the
 // signed links never leave the server. Staff only: parents do not get pupil
-// photos through this route. Body: { ids: [uuid, ...] } (at most 200).
+// photos through this route, and a teacher gets links only for students in
+// their own classes (teacher_class_ids); any other id is listed in "missing",
+// exactly like an unknown id. Body: { ids: [uuid, ...] } (at most 200).
 // Per-file errors are skipped (id listed in "missing"), never failing the
 // whole answer.
 app.post('/api/student-photos/links', requireStaff, async (req, res) => {
@@ -3714,13 +3723,25 @@ app.post('/api/student-photos/links', requireStaff, async (req, res) => {
     }
     const { data: rows, error } = await supabase
       .from('students')
-      .select('id, photo_url')
+      .select('id, photo_url, class_section_id')
       .in('id', ids);
     if (error) {
       console.error('[student-photos/links] students lookup failed:', error);
       return res.status(500).json({ error: error.message });
     }
-    const rowsById = new Map((rows || []).map(row => [row.id, row]));
+    let allowedRows = rows || [];
+    if (req.actor.role !== 'admin') {
+      // The service key bypasses RLS, so scope to the teacher's classes here.
+      const { data: classIds, error: tcErr } = await supabase
+        .rpc('teacher_class_ids', { uid: req.actor.id });
+      if (tcErr) {
+        console.error('[student-photos/links] teacher_class_ids failed:', tcErr.message);
+        return res.status(500).json({ error: 'Failed to resolve teacher classes' });
+      }
+      const ownClassIds = (Array.isArray(classIds) ? classIds : []).filter(Boolean);
+      allowedRows = allowedRows.filter(row => ownClassIds.includes(row.class_section_id));
+    }
+    const rowsById = new Map(allowedRows.map(row => [row.id, row]));
     const links = {};
     for (const id of ids) {
       const path = rowsById.get(id)?.photo_url;

@@ -113,10 +113,14 @@ and `0005` are each used by two files; run both, in alphabetical order:
 32. `0030_data_api_grants.sql` - explicitly grants the server and signed-in
     users the table access they need, instead of relying on the project's
     default grants.
-33. `0031_student_photos_read_access.sql` - only staff (admin or teacher)
-    can read the photos in the bucket.
+33. `0031_student_photos_read_access.sql` - parents can no longer open
+    student photos.
+34. `0032_active_staff_and_photo_scope.sql` - deactivated accounts lose
+    access at once, even while signed in, and only administrators can read
+    the photo storage directly. Teachers get their own students' photos
+    through the server. Needs `0024` and `0031`.
 
-`0029` to `0031` have not been run on a real database yet.
+`0029` to `0032` have not been run on a real database yet.
 
 Running a file twice in a row is safe, but re-running an older file on
 its own is not: it can undo a newer one. If you re-run a file, re-run

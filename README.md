@@ -241,7 +241,7 @@ In your Supabase dashboard, open the **SQL Editor** and run **every** `.sql` fil
 
 Then run `supabase/seed.sql` to populate years, subjects, and the 30 class sections.
 
-The newest files matter: without `0027_emotion_four_class_labels.sql` the database rejects the emotion model's labels (focused, happy, upset, worried), and without `0028_policy_four_feeling_labels.sql` users cannot accept the current privacy policy. On a new database, `0029_policy_initial_dates.sql` stops the app asking users to accept the terms again and again. `0031_student_photos_read_access.sql` stops parents from opening pupil photos.
+The newest files matter: without `0027_emotion_four_class_labels.sql` the database rejects the emotion model's labels (focused, happy, upset, worried), and without `0028_policy_four_feeling_labels.sql` users cannot accept the current privacy policy. On a new database, `0029_policy_initial_dates.sql` stops the app asking users to accept the terms again and again. `0031_student_photos_read_access.sql` stops parents from opening pupil photos. `0032_active_staff_and_photo_scope.sql` ends the access of deactivated accounts at once.
 
 **Updating an existing database:** run only the files it does not have yet, in the same order, and check these first:
 - `0006_remove_assistant_teacher_scoping.sql` deletes the old demo account `rina@prismai.edu`, if it exists.
