@@ -174,7 +174,11 @@ export default function Dashboard() {
   const { records: weekRecords, loading: attendanceLoading, refresh: refreshAttendance } = useAttendance({ fromDate: weekAgo, toDate: today });
   // Today's emotion-engine summary — powers the compact engagement card below
   // (green >70%, yellow 40-70%, red <40% class attentive average).
-  const { summaries: engagementSummaries, loading: engagementLoading } = useEngagement(today);
+  const {
+    summaries: engagementSummaries,
+    loading: engagementLoading,
+    error: engagementError,
+  } = useEngagement(today);
   // ── Engagement watchlist state (GET /api/engagement/risk, today) ──
   // Local fetch + state on purpose: the shared risk hook belongs to the
   // Engagement page (sibling package), and this card needs one unscoped read
@@ -280,15 +284,24 @@ export default function Dashboard() {
     };
   }, [authLoading, today, watchToken]);
 
-  // Up to five watch/high students, worst score first (null scores sort last).
-  const watchlist = useMemo(function rankWatchlist() {
+  // Today's risk rows for the students in the current view.
+  const scopedRiskRows = useMemo(function scopeRiskRows() {
     const visibleStudents = new Set(dbStudents.map(student => String(student.id)));
     return watchlistRows
-      .filter(row => (!isTeacher && !selectedYear) || visibleStudents.has(row.id))
+      .filter(row => (!isTeacher && !selectedYear) || visibleStudents.has(row.id));
+  }, [watchlistRows, dbStudents, isTeacher, selectedYear]);
+
+  // A row without a score means "not enough history yet". With no scores at
+  // all the card must not claim that nobody is at risk.
+  const hasRiskData = scopedRiskRows.some(row => row.score != null);
+
+  // Up to five watch/high students, worst score first (null scores sort last).
+  const watchlist = useMemo(function rankWatchlist() {
+    return scopedRiskRows
       .filter(function flagged(r) { return r.band === 'watch' || r.band === 'high'; })
       .sort(function byScoreDesc(a, b) { return (b.score ?? -1) - (a.score ?? -1); })
       .slice(0, 5);
-  }, [watchlistRows, dbStudents, isTeacher, selectedYear]);
+  }, [scopedRiskRows]);
 
   // Students by id (string keys, matching watchlist row ids): resolves a risk
   // row to the student's class_section_id for the at-risk scope filter below.
@@ -1261,8 +1274,10 @@ export default function Dashboard() {
           </div>
           {engagementLoading ? (
             <p className="eng-overview-empty">Loading engagement…</p>
+          ) : engagementError ? (
+            <p className="eng-overview-empty">Engagement data unavailable.</p>
           ) : engagementStats.attentiveAvg == null ? (
-            <p className="eng-overview-empty">No engagement data yet today.</p>
+            <p className="eng-overview-empty">No engagement data recorded for today.</p>
           ) : (
             <div className="eng-overview">
               <span className={`eng-overview-number mono tone-${engagementTone}`}>{engagementStats.attentiveAvg}%</span>
@@ -1295,7 +1310,7 @@ export default function Dashboard() {
             <h2>{isAdmin ? 'School Watchlist' : 'Class Watchlist'}</h2>
             <AlertTriangle size={18} aria-hidden="true" />
           </div>
-          {watchlistLoading ? (
+          {watchlistLoading || studentsLoading ? (
             <div className="watchlist-skeleton">
               <div className="skeleton-line w-60" />
               <div className="skeleton-line w-40" />
@@ -1304,7 +1319,9 @@ export default function Dashboard() {
           ) : watchlistError ? (
             <p className="eng-overview-empty">Watchlist unavailable.</p>
           ) : watchlist.length === 0 ? (
-            <p className="eng-overview-empty">No students at risk.</p>
+            <p className="eng-overview-empty">
+              {hasRiskData ? 'No students at risk.' : 'No risk data for today.'}
+            </p>
           ) : (
             <div className="watchlist">
               {watchlist.map((w) => (
