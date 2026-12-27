@@ -3,7 +3,7 @@
 One-shot Node.js script that seeds a Supabase project from the mock data
 in `scripts/seed-source.mjs` (moved out of the web app's mockData.js in the
 2026-07 dummy sweep). It creates real `auth.users`
-rows for all 44 staff and ~90 parents, then populates every domain table
+rows for all 43 staff and ~90 parents, then populates every domain table
 (profiles, class_sections, subject_teachers, students, parent_students,
 attendance_records, school_events, ai_models, notifications, audit_logs).
 
@@ -14,8 +14,8 @@ unique constraint).
 
 ## Prerequisites
 
-1. The schema is already applied (`supabase/migrations/0001_initial_schema.sql`
-   and `0002_notifications_scope.sql`).
+1. Every file in `supabase/migrations/` has been run, in filename order
+   (see section 6 of [`SETUP.md`](../SETUP.md)).
 2. `supabase/seed.sql` has been run, so `years`, `subjects`, and the 30
    `class_sections` rows exist.
 3. Node 18+ installed locally.
@@ -27,7 +27,7 @@ unique constraint).
 | `SUPABASE_URL`         | yes      | Your project URL, e.g. `https://abc123.supabase.co`.                                                                                                                                                                           |
 | `SUPABASE_SECRET_KEY`  | yes\*    | The new dashboard name for what used to be the `service_role` key. Find it under **Project Settings → API → "Secret key"**. Format starts with `sb_secret_…`. If the dashboard still uses the older naming, look for the `service_role` key marked **secret**. |
 | `SUPABASE_SERVICE_KEY` | yes\*    | Fallback name if your tooling still uses the old variable. The script reads this if `SUPABASE_SECRET_KEY` is unset.                                                                                                                                            |
-| `STAFF_PASSWORD`       | no       | Shared temporary password for admin / teacher / assistant accounts. Has a built-in default (see password manager). Staff change it on first login.                                                                                                                                |
+| `STAFF_PASSWORD`       | yes      | Shared password for the seeded admin and teacher accounts. No default: the script stops if it is not set. Only an administrator can change it later.                                                                                                                                |
 | `ANCHOR_DATE`          | no       | `YYYY-MM-DD` override for the date all seeded data is re-anchored to. Defaults to the most recent weekday on-or-before today (local time). See **Re-anchoring** below.                                                                                        |
 
 \* Exactly one of `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_KEY` must be set.
@@ -52,7 +52,7 @@ node migrate-mock-data.mjs
 ```powershell
 $env:SUPABASE_URL = "https://YOUR_REF.supabase.co"
 $env:SUPABASE_SECRET_KEY = "sb_secret_..."
-$env:STAFF_PASSWORD = "<see password manager>"   # optional
+$env:STAFF_PASSWORD = "choose-a-temporary-password"
 node migrate-mock-data.mjs
 ```
 
@@ -61,7 +61,7 @@ node migrate-mock-data.mjs
 ```sh
 export SUPABASE_URL="https://YOUR_REF.supabase.co"
 export SUPABASE_SECRET_KEY="sb_secret_..."
-export STAFF_PASSWORD="<see password manager>"   # optional
+export STAFF_PASSWORD="choose-a-temporary-password"
 node migrate-mock-data.mjs
 ```
 
@@ -72,7 +72,7 @@ manually before running, e.g.:
 # scripts/.env
 SUPABASE_URL=https://YOUR_REF.supabase.co
 SUPABASE_SECRET_KEY=sb_secret_...
-STAFF_PASSWORD=<see password manager>
+STAFF_PASSWORD=choose-a-temporary-password
 ```
 
 ```sh
@@ -82,11 +82,12 @@ node migrate-mock-data.mjs
 
 ## What the staff get vs what parents get
 
-- **Staff** (admin, teachers, assistant): all use the same `STAFF_PASSWORD`.
-  Tell them to change it on first login.
-- **Parents**: each gets an unguessable random password. They log in via
-  the password-reset flow (we do not blast invitation emails — that
-  would hit the free-tier email rate limit).
+- **Staff** (admin, teachers): all use the same `STAFF_PASSWORD`.
+- **Parents**: each gets a random password that is not shown, so a parent
+  cannot sign in until an administrator sets a new one.
+
+Users cannot change or reset their own password. An administrator does it
+with **Reset password** in the Admin Panel and hands over the new password.
 
 ## Re-running
 

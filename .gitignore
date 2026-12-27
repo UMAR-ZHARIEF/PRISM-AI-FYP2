@@ -20,6 +20,7 @@ build/
 .env
 .env.local
 .env.manual-student-entry*
+.env.test
 .manual-student-entry/
 supabase/.temp/
 

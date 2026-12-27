@@ -7,7 +7,7 @@ env/
 __pycache__/
 *.pyc
 
-# Model weights (only ignore YOLO base models if they are too large, but best.pt is 6MB so it can be tracked)
+# Model weights are not ignored: the emotion model (edge/emotion_4class_v1.onnx) is tracked
 # yolov8n.pt
 
 # Output/Debug images

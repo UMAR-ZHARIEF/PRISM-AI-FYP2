@@ -28,7 +28,7 @@ Browser ── React + Vite dev server (:5173)
   persists them to Supabase, and is the only place the Supabase **secret**
   key lives.
 - The webcam, the Python service, and the Express bridge must all run on the
-  **same machine**. You do not start Python by hand — an admin or teacher
+  **same machine**. You do not start Python by hand — a teacher
   starts/stops it from the web app's Camera page.
 - `ai-service/edge/enrolled_students.json` (face embeddings — biometric data)
   is **gitignored**. A fresh clone has **no enrolled faces**; you enroll them
@@ -190,7 +190,17 @@ name for the old `service_role` key). It **bypasses RLS entirely**:
 ```ini
 SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
 SUPABASE_SECRET_KEY=sb_secret_YOUR-SECRET-KEY
+AI_BRIDGE_KEY=a-long-random-string
+STREAM_TICKET_SECRET=another-long-random-string
 ```
+
+Make up the last two values yourself. `AI_BRIDGE_KEY` is required for the
+camera: without it **Start AI** cannot open the camera and the server rejects
+detections. The server passes it to the Python program, so set it only here.
+`STREAM_TICKET_SECRET` protects the live picture: if it is empty, anyone who
+can reach the stream address can view it, and Face Registration's live
+picture does not work. The other settings in `server/.env.example` (email
+digest, camera source) are optional.
 
 > **WARNING:** never commit these files, never paste the secret key into
 > chat, screenshots, logs, or frontend code. Treat it like a root database
@@ -203,41 +213,69 @@ always start it from inside `server/`.
 ## 6) Database setup (migrations + seed)
 
 Run the SQL by hand in the Supabase dashboard (**SQL Editor → New query**,
-paste the whole file, **Run**). Apply in this exact order — all files are
-idempotent, so re-running is safe:
+paste the whole file, **Run**):
 
-1. `supabase/migrations/0001_initial_schema.sql` — enums, all tables,
-   indexes, triggers (auto-profile on signup), helper functions, RLS
-   policies.
-2. `supabase/migrations/0002_notifications_scope.sql` — notification
-   scoping (user / role / global).
-3. `supabase/migrations/0003_consent_and_policies.sql` — PDPA consent and
-   policy-document tables.
-4. `supabase/migrations/0003_notifications_staff_insert.sql` — broadens the
-   notifications INSERT policy to all authenticated users.
-
-   *(Yes, there are two `0003_` files — an accepted numbering collision.
-   Run **both**; they touch different objects and their relative order does
-   not matter.)*
-5. `supabase/seed.sql` — reference data: 6 years, 6 KSSR subjects, 30 class
-   sections.
+1. Run **every** `.sql` file in `supabase/migrations/`, one at a time, in
+   filename order. Start with `0001_initial_schema.sql` and do not stop
+   before the last file in the folder. The numbers `0003` and `0005` are
+   each used by two files; run both. [`supabase/README.md`](supabase/README.md)
+   says what each file does.
+2. Then run `supabase/seed.sql` — reference data: 6 years, 6 KSSR subjects,
+   30 class sections.
 
 Verify in **Table Editor**: `years` has 6 rows, `subjects` 6, and
 `class_sections` 30.
 
+Files that need care, mostly when you update a database that is already in
+use:
+
+- `0006_remove_assistant_teacher_scoping.sql` deletes the account
+  `rina@prismai.edu` (the old assistant), if it exists.
+- `0026_lock_user_roles.sql`: update `server/server.js` to the current
+  version and restart the server **before** running it. With an older
+  server, every user added in the Admin Panel becomes a parent.
+- `0027_emotion_four_class_labels.sql`: without it the database refuses the
+  current emotion model's labels.
+- `0028_policy_four_feeling_labels.sql`: every user must accept the privacy
+  policy again, and feeling readings pause for each child until a parent
+  agrees to the new biometric notice. Attendance is not affected.
+
+**Re-running an old file can undo newer ones.** For example, `0001` brings
+back the sign-up rule that `0026` replaces, and older access rules that later
+files tightened. If you re-run a file, re-run every later file too, in order,
+and do not stop part-way. One exception: `0009` fails once readings with the
+four new labels are stored; skip it then, because `0027` includes its labels.
+
+### Problems to watch for on a new database
+
+A complete setup from an empty database has not been tested. Two problems
+were found by reading the SQL. `0029` and `0030` are meant to fix them, but
+have not been run on a real database yet:
+
+- **Policy versions** (`0029_policy_initial_dates.sql`).
+  `0003_consent_and_policies.sql` dates terms 1.0.0 and biometric 1.0.0 at
+  the moment you run it, which is later than the fixed dates of the newer
+  versions. Without `0029`, the database treats 1.0.0 as current, so the app
+  keeps asking users to accept the terms and stores no feeling readings.
+- **Table permissions** (`0030_data_api_grants.sql`). Without it, requests
+  may fail with `42501 permission denied`, depending on the project's default
+  grants. Do not fix that error with a blanket grant to `authenticated` after
+  `0026`: it would let users change their own role again.
+
 ### Demo data (optional but recommended)
 
-`scripts/migrate-mock-data.mjs` creates real `auth.users` for all 44 mock
+`scripts/migrate-mock-data.mjs` creates real `auth.users` for all 43 mock
 staff and ~90 parents and populates every domain table (students,
 attendance, events, notifications, ...). It is idempotent — safe to re-run.
-Full details, including the `STAFF_PASSWORD` variable and its default, are
-in [`scripts/README.md`](scripts/README.md).
+You must set `STAFF_PASSWORD`: the seeder stops without it, and it becomes the
+password of every demo staff account. Full details are in
+[`scripts/README.md`](scripts/README.md).
 
 ```powershell
 cd scripts
 $env:SUPABASE_URL = "https://YOUR-PROJECT-REF.supabase.co"
 $env:SUPABASE_SECRET_KEY = "sb_secret_YOUR-SECRET-KEY"
-# optional: $env:STAFF_PASSWORD = "a-temporary-staff-password"
+$env:STAFF_PASSWORD = "choose-a-temporary-password"
 node migrate-mock-data.mjs
 cd ..
 ```
@@ -279,7 +317,7 @@ npm run dev
 **Then start the AI from the browser** (the bridge spawns the Python process
 for you — it is not a third terminal):
 
-1. Open <http://localhost:5173> and sign in as an admin or teacher.
+1. Open <http://localhost:5173> and sign in as a teacher.
 2. Go to **Dashboard → Camera** (`/dashboard/camera`).
 3. Click **Start AI**. On the very first start, InsightFace downloads the
    `buffalo_l` model pack (~280 MB) into `%USERPROFILE%\.insightface`
