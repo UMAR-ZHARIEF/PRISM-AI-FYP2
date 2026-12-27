@@ -126,8 +126,10 @@ and `0005` are each used by two files; run both, in alphabetical order:
 36. `0034_remove_details_from_engagement_alerts.sql` - removes the child's
     name and readings from engagement alerts already sent. This cannot be
     undone. Update and restart the server **before** running it.
+37. `0035_drop_unused_functions.sql` - drops four old helper functions that
+    nothing uses any more. No data or access rules change. Needs `0006`.
 
-`0029` to `0034` have not been run on a real database yet.
+`0029` to `0035` have not been run on a real database yet.
 
 Running a file twice in a row is safe, but re-running an older file on
 its own is not: it can undo a newer one. If you re-run a file, re-run
