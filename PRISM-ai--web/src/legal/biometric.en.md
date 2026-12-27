@@ -1,6 +1,6 @@
 # Biometric Data Consent Notice
 
-**Version 1.1.0, effective from 24 November 2026**
+**Version 1.2.0, effective from 28 December 2026**
 
 This notice asks you, as the parent or legal guardian, whether you consent to PRISM-AI processing your child's face data for two purposes: automated attendance, and estimating your child's engagement (attention and feelings) during lessons.
 
@@ -22,7 +22,7 @@ These numbers are then compared to the embeddings of all enrolled pupils to iden
 
 **We do not keep the original photograph.** Only the list of numbers.
 
-**During lessons, a camera in the classroom also estimates the feeling on your child's face.** While the camera is running, it looks at your child's face about every 10 seconds and notes one word for the feeling it sees (for example: Happy, Neutral, or Sad). For each look, we store a short record: which child it was, the feeling word, whether your child seemed attentive, a confidence number from the model, the time, and the name of the classroom. We never store a picture.
+**During lessons, a camera in the classroom also estimates the feeling on your child's face.** While the camera is running, it looks at your child's face about every 10 seconds and notes one word for the feeling it sees (focused, happy, upset, or worried). For each look, we store a short record: which child it was, the feeling word, whether your child seemed attentive, a confidence number from the model, the time, and the name of the classroom. We never store a picture.
 
 These feeling words are estimates. They can be wrong.
 
@@ -133,7 +133,12 @@ For independent complaints:
 
 ---
 
-**If you said Yes before, please read this Notice again.** It now covers a second use of your child's face data: estimating engagement (attention and feelings) during lessons. Please read it and answer again. Until you answer, camera attendance continues for your child on your earlier Yes, and feeling reading is paused for your child. If you answer No, the steps in Section 5 apply.
+**If you said Yes to an earlier version of this Notice, please read it again and give a new answer.** What has changed depends on the version you answered:
+
+- **Version 1.0.0** covered attendance only. Estimating your child's engagement (attention and feelings) during lessons is a new use of your child's face data.
+- **Version 1.1.0** already covered attendance and engagement. The list of feeling words has changed: there were ten, and now there are four (focused, happy, upset, or worried).
+
+Until you answer, camera attendance continues for your child on your earlier Yes, but we pause the recording of feeling and attention readings for your child. If you answer Yes, recording starts or resumes. If you answer No, the steps in Section 5 apply.
 
 ## Your decision
 

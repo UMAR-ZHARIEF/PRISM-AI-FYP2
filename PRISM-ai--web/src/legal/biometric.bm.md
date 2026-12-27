@@ -1,6 +1,6 @@
 # Notis Persetujuan Data Biometrik
 
-**Versi 1.1.0, berkuat kuasa dari 24 November 2026**
+**Versi 1.2.0, berkuat kuasa dari 28 Disember 2026**
 
 Notis ini meminta anda, sebagai ibu bapa atau penjaga sah, sama ada anda bersetuju kepada PRISM-AI memproses data wajah anak anda untuk dua tujuan: kehadiran automatik, dan menganggar penglibatan anak anda (tumpuan dan perasaan) semasa pelajaran.
 
@@ -22,7 +22,7 @@ Nombor-nombor ini kemudian dibandingkan dengan embedding semua murid yang berdaf
 
 **Kami tidak menyimpan gambar asal.** Hanya senarai nombor.
 
-**Semasa pelajaran, kamera di dalam kelas juga menganggar perasaan pada wajah anak anda.** Semasa kamera berjalan, ia melihat wajah anak anda kira-kira setiap 10 saat dan mencatatkan satu perkataan bagi perasaan yang dilihatnya (contohnya: Happy, Neutral, atau Sad). Setiap kali ia melihat, kami menyimpan rekod pendek: murid yang mana satu, perkataan perasaan, sama ada anak anda kelihatan fokus, nilai keyakinan daripada model, masa, dan nama kelas. Kami tidak menyimpan sebarang gambar.
+**Semasa pelajaran, kamera di dalam kelas juga menganggar perasaan pada wajah anak anda.** Semasa kamera berjalan, ia melihat wajah anak anda kira-kira setiap 10 saat dan mencatatkan satu perkataan bagi perasaan yang dilihatnya: focused (fokus), happy (gembira), upset (sedih atau marah), atau worried (risau). Setiap kali ia melihat, kami menyimpan rekod pendek: murid yang mana satu, perkataan perasaan, sama ada anak anda kelihatan fokus, nilai keyakinan daripada model, masa, dan nama kelas. Kami tidak menyimpan sebarang gambar.
 
 Perkataan perasaan ini adalah anggaran. Ia mungkin tidak tepat.
 
@@ -133,7 +133,12 @@ Untuk aduan bebas:
 
 ---
 
-**Jika anda pernah menjawab Ya sebelum ini, sila baca Notis ini sekali lagi.** Notis ini kini meliputi penggunaan kedua data wajah anak anda: menganggar penglibatan (tumpuan dan perasaan) semasa pelajaran. Sila baca dan jawab sekali lagi. Sebelum anda menjawab, kehadiran melalui kamera diteruskan untuk anak anda atas jawapan "Ya" terdahulu anda, dan bacaan perasaan dihentikan sementara untuk anak anda. Jika anda menjawab Tidak, langkah dalam Seksyen 5 terpakai.
+**Jika anda pernah menjawab Ya kepada versi Notis ini yang lebih awal, sila baca semula dan beri jawapan baharu.** Apa yang berubah bergantung pada versi yang anda jawab:
+
+- **Versi 1.0.0** meliputi kehadiran sahaja. Menganggar penglibatan anak anda (tumpuan dan perasaan) semasa pelajaran ialah penggunaan baharu data wajah anak anda.
+- **Versi 1.1.0** sudah meliputi kehadiran dan penglibatan. Senarai perkataan perasaan telah berubah: dahulu ada sepuluh, kini ada empat (focused, happy, upset, atau worried).
+
+Sebelum anda menjawab, kehadiran melalui kamera diteruskan untuk anak anda atas jawapan "Ya" terdahulu anda, tetapi kami menghentikan sementara perekodan bacaan perasaan dan tumpuan untuk anak anda. Jika anda menjawab Ya, perekodan bermula atau disambung semula. Jika anda menjawab Tidak, langkah dalam Seksyen 5 terpakai.
 
 ## Keputusan anda
 

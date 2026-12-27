@@ -1,6 +1,6 @@
 # Dasar Privasi PRISM-AI
 
-**Versi 1.3.0, berkuat kuasa dari 24 November 2026**
+**Versi 1.4.0, berkuat kuasa dari 28 Disember 2026**
 
 Dasar Privasi ini menerangkan cara PRISM-AI mengumpul, menggunakan, menyimpan, dan melindungi data peribadi, mematuhi **Akta Perlindungan Data Peribadi 2010 (Akta 709)** Malaysia sebagaimana dipinda oleh **Akta Perlindungan Data Peribadi (Pindaan) 2024 (Akta A1727)**.
 
@@ -31,7 +31,7 @@ Kami mengumpul kategori data peribadi berikut:
 - **Embedding wajah** — senarai nombor yang mewakili struktur geometri wajah anak, dijana oleh model AI. *Ini adalah data peribadi sensitif.* Lihat Seksyen 8 di bawah.
 - Rekod kehadiran (tarikh, masa, status: hadir/tidak hadir/lewat)
 - Catatan guru tentang tingkah laku, prestasi, atau kebajikan
-- Bacaan perasaan dan penglibatan: setiap 10 saat semasa kamera di dalam kelas berjalan, satu daripada sepuluh label perasaan (contohnya, Happy, Neutral, atau Worried) dan keadaan fokus atau tidak fokus yang ditentukan daripada label itu, bersama ringkasan harian dan skor risiko 14 hari yang dibina daripadanya. Lihat Seksyen 8 di bawah.
+- Bacaan perasaan dan penglibatan: setiap 10 saat semasa kamera di dalam kelas berjalan, satu daripada empat label perasaan: focused (fokus), happy (gembira), upset (sedih atau marah), atau worried (risau), dan keadaan fokus atau tidak fokus yang ditentukan daripada label itu, bersama ringkasan harian dan skor risiko 14 hari yang dibina daripadanya. Lihat Seksyen 8 di bawah.
 
 ### Tentang ibu bapa dan kakitangan
 - Nama penuh, e-mel, nombor telefon
@@ -148,7 +148,7 @@ Anda boleh **menarik balik persetujuan pada bila-bila masa** melalui Portal Ibu 
 
 ### Tentang bacaan perasaan
 
-Ketika kamera di dalam kelas berjalan semasa pelajaran, sistem menganggar, setiap 10 saat, sama ada setiap murid yang berdaftar kelihatan fokus atau tidak fokus, dan label perasaan daripada sepuluh label (contohnya, Happy, Neutral, atau Worried) yang kelihatan sesuai dengan wajah itu. Setiap bacaan turut merekodkan masa, label kelas, dan nilai keyakinan daripada model. Daripada bacaan ini, sistem membina ringkasan harian: nisbah masa fokus, tidak fokus, dan "tiada wajah" dalam hari itu, serta perasaan yang paling kerap pada hari itu. Ia juga membina skor risiko sepanjang 14 hari yang lalu, yang meletakkan murid dalam kategori rendah, pantau, atau tinggi. Ringkasan harian dan skor risiko masing-masing boleh mengeluarkan notis kepada guru kelas anak itu.
+Ketika kamera di dalam kelas berjalan semasa pelajaran, sistem menganggar, setiap 10 saat, sama ada setiap murid yang berdaftar kelihatan fokus atau tidak fokus, dan label perasaan daripada empat label (focused, happy, upset, atau worried) yang kelihatan sesuai dengan wajah itu. Setiap bacaan turut merekodkan masa, label kelas, dan nilai keyakinan daripada model. Daripada bacaan ini, sistem membina ringkasan harian: nisbah masa fokus, tidak fokus, dan "tiada wajah" dalam hari itu, serta perasaan yang paling kerap pada hari itu. Ia juga membina skor risiko sepanjang 14 hari yang lalu, yang meletakkan murid dalam kategori rendah, pantau, atau tinggi. Ringkasan harian dan skor risiko masing-masing boleh mengeluarkan notis kepada guru kelas anak itu.
 
 Tujuannya ialah membantu sekolah menyedari lebih awal apabila seorang murid mungkin semakin tidak fokus, supaya guru dapat menindaklanjuti. Bacaan ini adalah anggaran, dan ia mungkin tidak tepat, contohnya apabila murid tidak kelihatan kepada kamera atau apabila beberapa wajah berada dalam pandangan pada satu masa.
 
@@ -197,7 +197,7 @@ Jika data peribadi tidak sengaja didedahkan, hilang, diubah, atau diakses tanpa 
 3. **Menyiasat** punca dan mengambil langkah untuk mencegah pengulangan.
 4. **Merekod** pelanggaran dalam daftar dalaman kami untuk audit masa hadapan.
 
-Anda akan menerima notis bertulis (e-mel dan/atau surat) yang memberitahu anda apa yang berlaku, data apa yang terjejas, apa yang kami lakukan, dan apa yang anda patut lakukan (cth., tukar kata laluan).
+Anda akan menerima notis bertulis (e-mel dan/atau surat) yang memberitahu anda apa yang berlaku, data apa yang terjejas, apa yang kami lakukan, dan apa yang anda patut lakukan (cth., minta pentadbir sekolah menetapkan semula kata laluan anda).
 
 ## 12. Cookies dan teknologi serupa
 

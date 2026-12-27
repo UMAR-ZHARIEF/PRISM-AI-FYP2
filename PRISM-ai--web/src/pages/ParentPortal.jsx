@@ -430,7 +430,7 @@ export default function ParentPortal() {
             <div className="pp-consent-icon"><ShieldAlert size={22} /></div>
             <div className="pp-consent-text">
               <strong>Action needed: consent notice updated for {childName}</strong>
-              <p>The consent notice now also covers estimating your child&apos;s feelings and attention during lessons. Please read it and answer again. Until you do, attendance by camera continues, and feeling reading is paused.</p>
+              <p>The consent notice has changed since your last answer. It covers attendance and estimating your child&apos;s feelings and attention during lessons, and it now lists four feeling words. Please read it and answer again. Until you do, attendance by camera continues, but recording of feeling and attention readings is paused.</p>
             </div>
             <Link to={`/parent/consent/${childId}`} className="btn btn-primary">
               Review now
