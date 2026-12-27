@@ -2153,6 +2153,8 @@ app.get('/api/engagement/trends', requireStaff, async (req, res) => {
 
     // The database returns ids in lower case; the query may carry upper case.
     const consentId = studentId.toLowerCase();
+    const today = localDateStr(new Date());
+    const noData = computeRiskStats([]);
     const consent = await feelingConsent.visibleStudentIds([consentId]);
     if (consent.error) {
       console.error('[trends] consent check failed:', consent.error);
@@ -2161,11 +2163,10 @@ app.get('/api/engagement/trends', requireStaff, async (req, res) => {
     if (!consent.visible.has(consentId)) {
       // The answer a student with no data gets, built without reading or
       // storing anything for this child.
-      const { risk_score, risk_band, trigger_reason } = computeRiskStats([]);
-      return res.json({ days: [], latest: { risk_score, risk_band, trigger_reason } });
+      const { risk_score, risk_band, trigger_reason } = noData;
+      return res.json({ days: [], latest: { risk_score, risk_band, trigger_reason, risk_date: today } });
     }
 
-    const today = localDateStr(new Date());
     const start = new Date(`${today}T00:00:00`);
     start.setDate(start.getDate() - (days - 1));
 
@@ -2188,7 +2189,7 @@ app.get('/api/engagement/trends', requireStaff, async (req, res) => {
     // belongs to the tick chain only.
     const { data: latestRow } = await supabase
       .from('engagement_risk_scores')
-      .select('risk_score, risk_band, trigger_reason')
+      .select('date, risk_score, risk_band, trigger_reason')
       .eq('student_id', studentId)
       .order('date', { ascending: false })
       .limit(1)
@@ -2215,6 +2216,13 @@ app.get('/api/engagement/trends', requireStaff, async (req, res) => {
             risk_score: latest.risk_score,
             risk_band: latest.risk_band,
             trigger_reason: latest.trigger_reason,
+            // The last day of the two-week window behind this verdict (a row
+            // computed just now has no date of its own: it is today's). A
+            // stored "0 day(s)" row also says today: its own date would tell
+            // a child with no data apart from one whose readings are hidden.
+            risk_date: latest.trigger_reason === noData.trigger_reason
+              ? today
+              : latest.date || today,
           }
         : null,
     });

@@ -239,6 +239,45 @@ test('trends: a hidden student gets exactly the answer of a student with no data
   assert.deepEqual(hidden, empty);
 });
 
+test('trends: risk_date is the date of the newest stored row, however old', async () => {
+  const tables = stored([A], yes(A));
+  tables.engagement_risk_scores = [60, 75].map((back) => ({ ...risk(A), date: day(back) }));
+  const { body } = await makeServer(tables).get(TRENDS, { student_id: A }, TEACHER);
+  assert.deepEqual(body.latest, {
+    risk_score: 77, risk_band: 'high', trigger_reason: 'stored reason', risk_date: day(60),
+  });
+});
+
+test('trends: a newer row without a score is sent with its own date, not the older score', async () => {
+  const tables = stored([A], yes(A));
+  const short = { risk_score: null, risk_band: 'low', trigger_reason: 'Not enough history yet (1 day(s))' };
+  tables.engagement_risk_scores = [{ ...risk(A), date: day(40) }, { ...risk(A), ...short, date: day(20) }];
+  const { body } = await makeServer(tables).get(TRENDS, { student_id: A });
+  assert.deepEqual(body.latest, { ...short, risk_date: day(20) });
+});
+
+test('trends: a verdict computed on demand is dated today', async () => {
+  const tables = stored([A], yes(A));
+  tables.engagement_risk_scores = [];
+  const { body } = await makeServer(tables).get(TRENDS, { student_id: A });
+  assert.equal(typeof body.latest.risk_score, 'number');
+  assert.equal(body.latest.risk_date, TODAY);
+  assert.equal(tables.engagement_risk_scores[0].date, TODAY);
+});
+
+test('trends: a stored no-data row from an earlier day does not give a hidden student away', async () => {
+  const tables = stored([A], [...withdrawn(A), ...yes(NOBODY)]);
+  const server = makeServer(tables);
+  // The first load stores a row for the student with no data; age that row.
+  await server.get(TRENDS, { student_id: NOBODY });
+  const row = tables.engagement_risk_scores.find((r) => r.student_id === NOBODY);
+  row.date = day(30);
+  const hidden = await server.get(TRENDS, { student_id: A });
+  assert.deepEqual(hidden, await server.get(TRENDS, { student_id: NOBODY }));
+  assert.deepEqual(Object.keys(hidden.body.latest), ['risk_score', 'risk_band', 'trigger_reason', 'risk_date']);
+  assert.equal(hidden.body.latest.risk_date, TODAY);
+});
+
 test('trends: an id typed in upper case still finds the consent', async () => {
   const id = 'abcdefab-0000-4000-8000-000000000001';
   const server = makeServer(stored([id], yes(id)));

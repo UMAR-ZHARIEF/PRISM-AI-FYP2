@@ -27,6 +27,10 @@ const WORD_COLOR_MAP = {
 // Risk band chip label per API band value ('low' | 'watch' | 'high').
 const RISK_BAND_LABELS = { low: 'Low', watch: 'Watch', high: 'High' };
 
+// Days one risk band covers, its own date included. Same as RISK_WINDOW_DAYS
+// in server/server.js.
+const RISK_WINDOW_DAYS = 14;
+
 // students.gender stores 'male'/'female' (the add/edit form's select values,
 // migration 0001, nullable). Exact-letter comparisons ('m'/'M') matched no
 // real row and rendered '—' even when gender data existed, so normalize like
@@ -39,12 +43,18 @@ function genderLabel(value) {
 }
 
 // Short day label: "5 Mar" style, matching the en-GB date usage elsewhere in
-// the app. Used by the trend chart axis and the "Low engagement" tag.
+// the app. Used by the trend chart axis, the band date and the "Low engagement" tag.
 // Unparseable dates fall back to the raw ISO string so nothing renders empty.
 function shortDayLabel(iso) {
   const d = new Date(`${iso}T00:00:00`);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+// The same with the year ("3 Nov 2026"), for dates that can be long ago.
+function fullDayLabel(iso) {
+  return new Date(`${iso}T00:00:00`)
+    .toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 function timeAgo(timestamp) {
@@ -274,11 +284,16 @@ export default function StudentProfile() {
   const bandKey = latestRisk && Object.prototype.hasOwnProperty.call(RISK_BAND_LABELS, latestRisk.band)
     ? latestRisk.band
     : null;
+  // The newest stored band can be old. Once its date has left the two-week
+  // window it says nothing about today, so it counts as unknown. A date ahead
+  // of this browser's day (server in another time zone) is still current, and
+  // so is a missing date (older server).
+  const riskIsOld = Boolean(latestRisk?.date) && latestRisk.date < lastNDates(RISK_WINDOW_DAYS)[0];
   // ONE at-risk rule (same as Dashboard and Engagement): at risk = the
   // two-week band is High. null = unknown. With fewer than 3 days of data, or
   // readings hidden after consent was withdrawn, the bridge sends band 'low'
   // with no score; that is "not enough history", not a No.
-  const atRiskVerdict = trendLoading || !bandKey || latestRisk.score == null
+  const atRiskVerdict = trendLoading || riskIsOld || !bandKey || latestRisk.score == null
     ? null
     : bandKey === 'high';
 
@@ -801,6 +816,7 @@ export default function StudentProfile() {
                 {atRiskVerdict !== null && (
                   <span>
                     Band: <span className={`eng-risk-chip ${bandKey}`}>{RISK_BAND_LABELS[bandKey]}</span>
+                    {latestRisk.date && ` · ${shortDayLabel(latestRisk.date)}`}
                   </span>
                 )}
                 {engagement.lowEngagementDate && (
@@ -811,14 +827,17 @@ export default function StudentProfile() {
               </div>
             </>
           ) : (
-            <p className="eng-overview-empty">No engagement data yet</p>
+            <p className="eng-overview-empty">No engagement data in the last 30 days</p>
           )}
           {/* Bridge-derived extras sit outside the strip ternary on purpose:
               the chip needs the strip (it hangs next to the At-risk answer),
               but the reason sentence and the trend chart survive a strip with
               no client-side rows, and they never block the strip's loading. */}
-          {!engagementLoading && bandKey && latestRisk.reason && (
+          {!engagementLoading && !riskIsOld && bandKey && latestRisk.reason && (
             <p className="eng-risk-reason">{latestRisk.reason}</p>
+          )}
+          {!engagementLoading && !trendLoading && riskIsOld && (
+            <p className="eng-risk-reason">No recent trend. Last updated {fullDayLabel(latestRisk.date)}.</p>
           )}
           {!engagementLoading && !trendLoading && trendChartRows.length >= 2 && (
             <div className="eng-trend-chart">

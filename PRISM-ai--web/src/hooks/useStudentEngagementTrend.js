@@ -39,7 +39,18 @@ function normalizeTrendDay(row, index) {
   };
 }
 
-// The latest snapshot -> { score, band, reason } or null when absent.
+// First real calendar date (YYYY-MM-DD) among the alias keys, or null.
+function pickDate(row, keys) {
+  const text = pickStr(row, keys);
+  if (!text || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+  // Date.parse reads 2026-02-31 as 3 March, so check that it comes back unchanged.
+  const parsed = new Date(`${text}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString().slice(0, 10) === text ? text : null;
+}
+
+// The latest snapshot -> { score, band, reason, date } or null when absent.
+// date is null when the server is older and does not send it.
 function normalizeLatest(row) {
   if (!row || typeof row !== 'object') return null;
   const band = pickStr(row, ['risk_band', 'riskBand', 'band']);
@@ -47,13 +58,14 @@ function normalizeLatest(row) {
     score: pickNum(row, ['risk_score', 'riskScore', 'score']),
     band: band ? band.toLowerCase() : null,
     reason: pickStr(row, ['trigger_reason', 'triggerReason', 'reason']),
+    date: pickDate(row, ['risk_date', 'riskDate']),
   };
 }
 
 // useStudentEngagementTrend(studentId, days = 30): per-day engagement trend
 // for one student. Returns { days, latest, loading, error, refresh } where
 // days is normalized [{ date, pct, atRisk }] ascending by date and latest is
-// { score, band, reason } (or null). `error` is set only when the request
+// { score, band, reason, date } (or null). `error` is set only when the request
 // itself failed; callers are expected to degrade quietly (no chip, no chart).
 function useStudentEngagementTrend(studentId, days = 30) {
   const { session, loading: authLoading } = useAuth();
