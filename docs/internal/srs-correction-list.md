@@ -90,7 +90,7 @@ Evidence available: direct-API authorisation matrix, 59 checks, 0 failures —
 
 `ai-service/PRISM_AI_SRS_v3_FINAL.docx` specifies 128-dimensional embeddings with
 pgvector. The implemented system uses 512-dimensional embeddings compared by
-cosine similarity at a 0.40 threshold, stored locally
+cosine similarity at a 0.50 threshold, stored locally
 (`ai-service/edge/face_recognition.py`). Mark the file superseded or move it to an
 archive folder so it cannot be graded as current.
 

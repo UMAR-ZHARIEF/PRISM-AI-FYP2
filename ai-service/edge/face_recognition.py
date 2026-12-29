@@ -20,7 +20,7 @@ Shared state (all guarded by _cache_lock):
 
 Usage:
     python face_recognition.py --camera 0 --debug
-    python face_recognition.py --camera path/to/video.mp4 --threshold 0.4
+    python face_recognition.py --camera path/to/video.mp4 --threshold 0.5
 """
 
 import argparse
@@ -291,6 +291,11 @@ STREAM_MAX_WIDTH = 1280   # max MJPEG-stream width; wider annotated frames are
 EMOTION_CONF_THRESHOLD = 0.15   # min YOLO score to keep an emotion box
 EMOTION_NMS_IOU = 0.45          # NMS overlap threshold for emotion boxes
 FACE_CROP_PADDING = 30          # px of context added around each face crop
+
+# Recognition line: minimum cosine similarity for match_face to call a face a
+# known student. Raised from 0.40 to 0.50 on 2026-12-28 after a measurement on
+# the network camera (scores 0.40 to 0.83 after re-enrolment on the same camera).
+RECOGNITION_LINE = 0.5
 
 # Head-turn gate for the emotion model. best_v2 has no "can't tell" class, so
 # a side-on face is forced into one of its 10 emotions — measured 2026-12-03
@@ -987,8 +992,8 @@ def cosine_similarity(a, b):
     return np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-8)
 
 
-def match_face(embedding, enrolled_names, enrolled_embeddings, threshold=0.4,
-               enrolled_uuids=None):
+def match_face(embedding, enrolled_names, enrolled_embeddings,
+               threshold=RECOGNITION_LINE, enrolled_uuids=None):
     """
     Match a detected face embedding against enrolled students.
 
@@ -1993,8 +1998,8 @@ def build_arg_parser():
     )
     parser.add_argument("--camera", type=str, default="0",
                         help="Camera index or video file path (default: 0)")
-    parser.add_argument("--threshold", type=float, default=0.4,
-                        help="Cosine similarity threshold for matching (default: 0.4)")
+    parser.add_argument("--threshold", type=float, default=RECOGNITION_LINE,
+                        help="Cosine similarity threshold for matching (default: 0.5)")
     parser.add_argument("--debug", action="store_true",
                         help="Show debug visualization window")
     parser.add_argument("--det-size", type=int, default=320,

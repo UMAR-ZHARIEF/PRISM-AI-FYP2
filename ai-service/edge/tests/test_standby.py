@@ -306,7 +306,7 @@ class StandbyReloadTests(unittest.TestCase):
         fr.ai_worker_loop = fake_worker
         fr.start_stream_server = lambda port=5174: None
 
-        args = argparse.Namespace(camera="0", threshold=0.4, debug=False,
+        args = argparse.Namespace(camera="0", threshold=0.5, debug=False,
                                   det_size=320, stream_port=5174,
                                   emotion_model="unused", classroom="C",
                                   tiled=False)
