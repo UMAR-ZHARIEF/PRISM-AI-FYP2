@@ -1,23 +1,30 @@
 // Camera picker: the camera is chosen on the Camera page instead of by
 // editing the CAMERA_INDEX line in a file. The camera is whatever
-// CAMERA_INDEX holds: a webcam number or any stream address, of any brand.
+// CAMERA_INDEX holds: a webcam number, a stream address, or the literal
+// browser (this device's own webcam through the teacher's browser).
 'use strict';
 
 const { execFile } = require('child_process');
 
-// A camera value is a webcam number (all digits) or a stream address with one
-// of these schemes. Nothing else is accepted.
+// The literal value standing for this device's own webcam, opened by the
+// teacher's browser ("This device's camera" on the Camera page).
+const BROWSER_CAMERA_VALUE = 'browser';
+
+// A camera value is a webcam number (all digits), the literal browser, or a
+// stream address with one of these schemes. Nothing else is accepted.
 const CAMERA_SCHEMES = ['rtsp', 'rtsps', 'http', 'https'];
 
 // True when v is a usable camera value: a trimmed non-empty string that is
-// either all digits (a webcam number) or a URL whose scheme is rtsp, rtsps,
-// http or https. Everything else (empty, text, another scheme, a single
-// slash) is rejected.
+// either all digits (a webcam number), the literal browser
+// (BROWSER_CAMERA_VALUE), or a URL whose scheme is rtsp, rtsps, http or
+// https. Everything else (empty, text, another spelling of browser, another
+// scheme, a single slash) is rejected.
 function isValidCameraValue(v) {
   if (typeof v !== 'string') return false;
   const s = v.trim();
   if (!s) return false;
   if (/^\d+$/.test(s)) return true;
+  if (s === BROWSER_CAMERA_VALUE) return true;
   const m = /^([a-z][a-z0-9+.-]*):\/\/(\S+)$/i.exec(s);
   return m !== null && CAMERA_SCHEMES.includes(m[1].toLowerCase());
 }
@@ -52,13 +59,15 @@ function replaceCameraLine(envText, value) {
 }
 
 // Label for an administrator's screen. A webcam number shows as "Camera N";
-// a stream address keeps its scheme but hides everything between '://' and
-// the LAST '@' (a password may itself contain '@'), so a password never
-// appears; anything else (nothing set, unusable text) shows "Not set".
+// the literal browser shows "This device's camera"; a stream address keeps
+// its scheme but hides everything between '://' and the LAST '@' (a password
+// may itself contain '@'), so a password never appears; anything else
+// (nothing set, unusable text) shows "Not set".
 function describeCameraValue(v) {
   const s = String(v === undefined || v === null ? '' : v).trim();
   if (!s) return 'Not set';
   if (/^\d+$/.test(s)) return `Camera ${parseInt(s, 10)}`;
+  if (s === BROWSER_CAMERA_VALUE) return "This device's camera";
   const m = /^([a-z][a-z0-9+.-]*):\/\//i.exec(s);
   const schemeEnd = s.indexOf('://');
   if (schemeEnd === -1 || !m || !CAMERA_SCHEMES.includes(m[1].toLowerCase())) return 'Not set';
@@ -101,4 +110,10 @@ function listConnectedCameras() {
   });
 }
 
-module.exports = { isValidCameraValue, replaceCameraLine, describeCameraValue, listConnectedCameras };
+module.exports = {
+  BROWSER_CAMERA_VALUE,
+  isValidCameraValue,
+  replaceCameraLine,
+  describeCameraValue,
+  listConnectedCameras,
+};

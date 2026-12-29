@@ -60,6 +60,10 @@ test('a device index in .env is returned as a string', () => {
   assert.equal(cameraSourceWith('CAMERA_INDEX=1\n', undefined), '1');
 });
 
+test('the literal browser as the last CAMERA_INDEX line in .env is returned as-is', () => {
+  assert.equal(cameraSourceWith('CAMERA_INDEX=0\nCAMERA_INDEX=browser\n', undefined), 'browser');
+});
+
 test('no CAMERA_INDEX line in .env falls back to the real environment', () => {
   assert.equal(cameraSourceWith('PORT=3001\n', '2'), '2');
 });

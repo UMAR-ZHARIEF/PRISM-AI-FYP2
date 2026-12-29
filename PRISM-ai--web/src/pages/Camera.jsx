@@ -4,7 +4,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { aiUrl, STREAM_URL } from '../lib/api';
 import './Camera.css';
 import { cameraStreamReducer, initialStreamState, STREAM_STARTUP_TIMEOUT_MS, STREAM_RETRY_DELAY_MS } from './cameraStreamState';
-import { buildCameraPickerOptions, CURRENT_CAMERA_VALUE } from './cameraPickerOptions';
+import { buildCameraPickerOptions, BROWSER_CAMERA_VALUE, CURRENT_CAMERA_VALUE } from './cameraPickerOptions';
+import DeviceCamera from '../components/DeviceCamera';
 import LiveStream from '../components/LiveStream';
 
 // Live Camera page: Express (port 3001) supervises the Python face-recognition
@@ -12,7 +13,9 @@ import LiveStream from '../components/LiveStream';
 // port 5174; Vite proxies /stream → :5174 and the LiveStream component draws
 // the annotated feed itself onto a canvas (the browser's <img> delayed the
 // stream by about half a second and leaked one stream socket per mount).
-// No browser-side getUserMedia.
+// Browser-side getUserMedia runs only when the picked camera is 'browser'
+// (this device's camera): DeviceCamera below reads it and posts the pictures
+// to Express, and Python consumes that feed like any other stream address.
 
 // After a Start click the page polls /api/ai/process every 500 ms for up to
 // 15 s (opening the camera takes seconds), then falls back to the normal
@@ -37,6 +40,11 @@ export default function Camera() {
 
   const [stream, dispatchStream] = useReducer(cameraStreamReducer, initialStreamState);
   const procRequestRef = useRef(0);
+  // Imperative handle of the DeviceCamera component (this device's camera,
+  // mounted in the preview frame only while the picked camera is 'browser'):
+  // start() opens the camera and begins the frame posts, stop() ends them and
+  // frees the camera.
+  const deviceCamRef = useRef(null);
   const processKey = proc.running ? `${proc.pid}:${proc.startedAt || 'running'}` : null;
   const currentStream = stream.sessionKey === processKey ? stream : { ...initialStreamState, sessionKey: processKey };
   const streamState = !proc.running ? 'idle' : currentStream.phase;
@@ -61,6 +69,13 @@ export default function Camera() {
   const [cameraBusy, setCameraBusy] = useState(false);
   const [cameraMsg, setCameraMsg] = useState('');
   const [cameraErr, setCameraErr] = useState('');
+  // True when the picked camera is this device's camera: the back end says the
+  // current camera is it, or the teacher picked the 'browser' option in the
+  // select. DeviceCamera is mounted in the preview frame only while this
+  // holds, and the Start handler opens the device camera before the server
+  // start.
+  const browserCamPicked = cameraInfo?.current === "This device's camera"
+    || cameraPick === BROWSER_CAMERA_VALUE;
 
   // --- AI status + detections polling --------------------------------------
   // GET /api/health stays public, but /api/attendance and /api/ai/process are
@@ -164,6 +179,16 @@ export default function Camera() {
     setCameraPick(buildCameraPickerOptions(cameraInfo).selected);
   }, [cameraInfo, cameraPick]);
 
+  // Page unmount is a Stop path for this device's camera: stop() runs through
+  // the imperative handle captured while DeviceCamera is mounted, because
+  // React detaches the child's ref before a parent's unmount cleanup runs.
+  // The effect re-runs when the picker leaves 'browser' too: DeviceCamera
+  // unmounts then, and its camera is freed with the same stop path.
+  useEffect(() => {
+    const handle = deviceCamRef.current;
+    return () => { handle?.stop?.(); };
+  }, [browserCamPicked]);
+
   useEffect(() => {
     dispatchStream({ type: 'reset', sessionKey: processKey });
   }, [processKey]);
@@ -237,14 +262,33 @@ export default function Camera() {
     }
   }, [session, fetchProc, fetchAi]);
 
-  const startAi = useCallback(() => {
+  const startAi = useCallback(async () => {
     setStartupDeadline(Date.now() + STARTUP_FAST_POLL_WINDOW_MS);
+    // When the picked camera is 'browser', this device's camera is opened in
+    // the browser BEFORE the server start: its start() resolves on the first
+    // accepted frame, so the recognition program finds its stream already
+    // fed. A rejection puts the sentence in the same error box the server's
+    // refusal uses, and the start call is not made.
+    if (browserCamPicked) {
+      setProcBusy(true);
+      try {
+        await deviceCamRef.current?.start();
+      } catch (e) {
+        setStartupDeadline(0);
+        setProcError(e?.message || "This device's camera could not be started.");
+        setProcBusy(false);
+        return;
+      }
+    }
     return callAiAction('start');
-  }, [callAiAction]);
+  }, [callAiAction, browserCamPicked]);
   const stopAi = useCallback(() => {
     // A Stop during the 15 s opening window ends the opening state at once:
     // clearing the deadline stops the fast poll and the overlay sentence.
     setStartupDeadline(0);
+    // Stop path: the device camera ends with the AI (its handle exists only
+    // while the picked camera is 'browser', so this is a no-op otherwise).
+    deviceCamRef.current?.stop?.();
     return callAiAction('stop');
   }, [callAiAction]);
 
@@ -449,6 +493,13 @@ export default function Camera() {
                 </button>
               </div>
             )}
+
+            {/* This device's camera: mounted while the picked camera is
+                'browser'. Start AI calls its start() through the ref before
+                the server start, and every Stop path (Stop AI, leaving the
+                page) calls stop(). Its status line shows in this frame area;
+                the pictures go to Express, the video element stays hidden. */}
+            {browserCamPicked && <DeviceCamera ref={deviceCamRef} />}
           </div>
 
           <p className="live-cam-caption">

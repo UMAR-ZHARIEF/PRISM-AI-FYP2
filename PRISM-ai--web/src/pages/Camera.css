@@ -127,6 +127,33 @@
   background: var(--ink);
 }
 
+/* This device's camera (DeviceCamera in the frame area while the picked
+   camera is 'browser'): its status line speaks with the page's accent hint
+   voice on a paper plate at the bottom of the frame, centred with padding,
+   so the sentence reads over whatever the frame is showing. While the live
+   picture flows the line steps aside: the frame's is-live state hides it.
+   The video element stays hidden because the pictures go to Express, not
+   to the screen. */
+.live-cam-device-status {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 10px 24px;
+  text-align: center;
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 19px;
+  color: var(--ink-soft);
+  background: var(--paper);
+}
+.live-cam-video-frame.is-live .live-cam-device-status {
+  display: none;
+}
+.live-cam-device-video {
+  display: none;
+}
+
 .live-cam-overlay {
   position: absolute;
   inset: 0;

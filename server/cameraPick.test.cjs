@@ -4,6 +4,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  BROWSER_CAMERA_VALUE,
   isValidCameraValue,
   replaceCameraLine,
   describeCameraValue,
@@ -25,6 +26,19 @@ test('isValidCameraValue rejects empty, text, other schemes, one slash and non-n
   assert.equal(isValidCameraValue('ftp://x'), false);
   assert.equal(isValidCameraValue('rtsp:/x'), false);
   assert.equal(isValidCameraValue('-1'), false);
+});
+
+test('isValidCameraValue accepts the literal browser and rejects other spellings', () => {
+  assert.equal(isValidCameraValue('browser'), true);
+  assert.equal(isValidCameraValue('  browser  '), true);
+  // Any other spelling (capital, padded inside, partial) is not the literal.
+  assert.equal(isValidCameraValue('Browser'), false);
+  assert.equal(isValidCameraValue('BROWSER'), false);
+  assert.equal(isValidCameraValue('mybrowser'), false);
+});
+
+test('BROWSER_CAMERA_VALUE is exported and equals the literal browser', () => {
+  assert.equal(BROWSER_CAMERA_VALUE, 'browser');
 });
 
 test('replaceCameraLine swaps one CAMERA_INDEX line in place, other lines byte for byte', () => {
@@ -75,6 +89,12 @@ test('describeCameraValue hides the user and password of a stream address', () =
 
 test('describeCameraValue shows a stream address without credentials as-is', () => {
   assert.equal(describeCameraValue('https://school.local/stream'), 'https://school.local/stream');
+});
+
+test('describeCameraValue labels the literal browser as This device\'s camera', () => {
+  assert.equal(describeCameraValue('browser'), "This device's camera");
+  // No device label and no brand anywhere in the label.
+  assert.ok(!describeCameraValue('browser').includes('Camera 0'));
 });
 
 test('describeCameraValue shows Not set for empty or unusable values', () => {

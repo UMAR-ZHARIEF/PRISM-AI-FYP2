@@ -174,6 +174,9 @@ app.use(cors());
 // parser consumes the stream first wins, and body-parser skips a request
 // once the stream has been read.
 app.use('/api/ai/enroll/frame', express.json({ limit: '10mb' }));
+// This device's camera frames arrive the same way (base64 JPEG in JSON), so
+// this route gets the same larger limit above the global parser.
+app.use('/api/ai/device/frame', express.json({ limit: '10mb' }));
 app.use(express.json());
 
 // ── Supabase Client ──────────────────────────────────────────────────────────
@@ -204,6 +207,14 @@ attendanceNotices.init(supabase);
 // returns an error and the engagement gate below stays closed.
 feelingConsent.init(supabase);
 
+// This device's camera receiver (server/deviceStream.js): takes the Camera
+// page's browser frames and serves the newest JPEG as MJPEG for the
+// recognition child. The internal server starts lazily on first use; the
+// session-end callback stays empty because the silence watch already ends
+// the session and its readers by itself.
+const deviceStream = require('./deviceStream');
+deviceStream.init({ onSessionEnd: () => {} });
+
 // ── App Settings (cached) ────────────────────────────────────────────────────
 // Single editable row (id=1) managed by the Admin Panel (migration 0005). Read
 // through the service-role client and cached for 60s so the per-detection
@@ -214,7 +225,7 @@ const SETTINGS_DEFAULTS = Object.freeze({
   school_name: 'PRISM-AI Primary School',
   late_cutoff: '08:00',
   det_size: 320,
-  match_threshold: 0.40,
+  match_threshold: 0.50,
   // Classroom label the Python edge stamps on outgoing detections
   // (migration 0012). Default keeps the label the payload hardcoded
   // before it became configurable, so existing data stays continuous.
@@ -3947,6 +3958,19 @@ app.delete('/api/ai/enrolled/:name', requireAdmin, async (req, res) => {
   }
 });
 
+// The camera value 'browser' means this device's own webcam through the
+// teacher's browser (server/deviceStream.js). The recognition child cannot
+// open that literal, so it gets the receiver's internal MJPEG address
+// instead; the receiver starts lazily, so the address is handed out only
+// once the internal server is listening. Every spawn of the recognition
+// child resolves its camera argument through this one helper so no path
+// passes the raw value through.
+async function cameraArgFor(value) {
+  if (value !== cameraPick.BROWSER_CAMERA_VALUE) return value;
+  await deviceStream.ensureListening();
+  return deviceStream.streamUrl();
+}
+
 // Shared spawn path for the AI child: POST /api/ai/start, POST /api/ai/restart
 // and the crash auto-restart all go through this one function, so there is a
 // single source of truth for the settings read, the spawn args, the ai.pid
@@ -4104,7 +4128,7 @@ async function startAiProcess(req, opts = {}) {
 
   const child = spawn(py.cmd, [
     ...py.args, script,
-    '--camera', cameraSourceArg,
+    '--camera', await cameraArgFor(cameraSourceArg),
     '--det-size', String(settings.det_size),
     '--threshold', String(settings.match_threshold),
     '--classroom', String(settings.classroom_label),
@@ -4357,6 +4381,40 @@ async function startAiProcess(req, opts = {}) {
   return { pid: child.pid, startedAt: aiStartedAt };
 }
 
+// This device's camera (server/deviceStream.js): the Camera page sends its
+// own webcam frames here and the receiver re-serves the newest JPEG as an
+// internal MJPEG address the recognition child opens as --camera. One live
+// session at a time; a refused frame uses the same sentence as a refused
+// ticket so the page shows one message either way.
+const DEVICE_SESSION_BUSY = "This device's camera is already in use on another tab.";
+
+app.get('/api/ai/device/ticket', requireTeacher, (req, res) => {
+  const sessionId = deviceStream.openSession();
+  if (sessionId === null) return res.status(409).json({ error: DEVICE_SESSION_BUSY });
+  return res.json({ sessionId });
+});
+
+app.post('/api/ai/device/frame', requireTeacher, (req, res) => {
+  const { sessionId, image } = req.body || {};
+  if (typeof sessionId !== 'string' || !sessionId || typeof image !== 'string' || !image) {
+    return res.status(400).json({ error: 'sessionId and image are required' });
+  }
+  // The page sends a data URL; the receiver wants the raw JPEG bytes.
+  const commaAt = image.indexOf(',');
+  const base64 = image.startsWith('data:') && commaAt !== -1 ? image.slice(commaAt + 1) : image;
+  const outcome = deviceStream.acceptFrame(sessionId, Buffer.from(base64, 'base64'));
+  if (!outcome.ok) return res.status(409).json({ error: DEVICE_SESSION_BUSY });
+  return res.json({ ok: true, frames: outcome.frames });
+});
+
+// The page calls this on pagehide; a missed call is harmless because the
+// receiver's silence watch ends the session by itself.
+app.delete('/api/ai/device/session', requireTeacher, (req, res) => {
+  const { sessionId } = req.body || {};
+  if (typeof sessionId === 'string' && sessionId) deviceStream.endSession(sessionId);
+  return res.json({ ok: true });
+});
+
 // POST /api/ai/start — spawn the Python face-recognition service.
 // The spawn itself lives in the shared startAiProcess() above, which the
 // restart endpoint and the crash auto-restart reuse.
@@ -4380,6 +4438,14 @@ app.post('/api/ai/start', requireTeacher, async (req, res) => {
     return res.status(500).json({ error: e.message || 'Failed to start AI service' });
   }
 });
+
+// Free the receiver's live session once the program's camera is closed, so
+// the next start can take a fresh ticket. A missed call is harmless: the
+// receiver's silence watch ends the session by itself when frames stop.
+function endLiveDeviceSession() {
+  const sessionId = deviceStream.state().sessionId;
+  if (sessionId) deviceStream.endSession(sessionId);
+}
 
 // Stop the supervised child and resolve once its exit handler has actually
 // run. /api/ai/stop is fire-and-forget, but the restart flow must not spawn
@@ -4425,6 +4491,9 @@ function stopAiProcessAndWait(options = {}) {
       // the page tells the truth and the next start waits for free.
       cameraRelease.begin();
       void cameraRelease.check();
+      // The process ending releases its camera: the browser-camera session
+      // frees with it.
+      endLiveDeviceSession();
       finish(true);
     });
     const endStandbyByKill = () => {
@@ -4467,6 +4536,9 @@ function stopAiProcessAndWait(options = {}) {
             // Resolved true and the child is KEPT (or it ended during the
             // wait, which the exit handler already handled with the latch).
             aiIntentionalStop = false;
+            // The camera is closed while the child stays alive: free the
+            // browser-camera session too.
+            endLiveDeviceSession();
             return finish(true);
           }
           endStandbyByKill();
@@ -6086,6 +6158,9 @@ app.listen(PORT, () => {
   console.log('    GET    /api/ai/enroll/progress → Classroom capture status (admin)');
   console.log('    GET    /api/ai/enroll/ticket   → Enrolment stream pass-key (admin only)');
   console.log('    GET    /api/ai/enroll/stream   → Classroom capture live stream (ticket)');
+  console.log('    GET    /api/ai/device/ticket   → Take this device\'s camera (teacher)');
+  console.log('    POST   /api/ai/device/frame    → Browser camera frame (teacher)');
+  console.log('    DELETE /api/ai/device/session  → Release this device\'s camera (teacher)');
   console.log('═══════════════════════════════════════════════════');
   console.log('');
   console.log('Waiting for AI face recognition data...');
