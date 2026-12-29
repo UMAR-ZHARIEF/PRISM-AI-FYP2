@@ -35,7 +35,7 @@ const SETTINGS_DEFAULTS = {
   school_name: 'PRISM-AI Primary School',
   late_cutoff: '08:00',
   det_size: 320,
-  match_threshold: 0.4,
+  match_threshold: 0.5,
   classroom_label: 'CLASS_1A',
   autorestart_ai: true,
   late_notice_enabled: false,
@@ -144,6 +144,10 @@ export default function AdminPanel() {
   // renders ClassroomEnrollment (the recognition camera), anything else
   // renders EnrollmentCamera (the admin's browser camera).
   const [enrollSession, setEnrollSession] = useState(null);
+  // Camera chooser under the single Start Enrollment button (false when
+  // hidden): open offers the browser camera or the classroom camera;
+  // it closes by itself when a session starts or ends.
+  const [enrollChooserOpen, setEnrollChooserOpen] = useState(false);
   // Inline reason a session could not start (no consent, session
   // already active, GPU offline, helper down). Toasted and shown
   // under the picker.
@@ -910,7 +914,7 @@ export default function AdminPanel() {
     setEnrollClassFilter('all');
     setEnrollStatusFilter('all');
     enrollCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    toast(`${student.full_name} selected — click Start Enrollment when ready.`, 'info');
+    toast(`${student.full_name} selected. Click Start Enrollment, then choose a camera.`, 'info');
   };
 
   // The model cards used to carry a 'Retrain' stub; no in-app retraining
@@ -1153,6 +1157,7 @@ export default function AdminPanel() {
   // return the card to its idle picker state.
   const handleEnrollSuccess = (message) => {
     setEnrollSession(null);
+    setEnrollChooserOpen(false);
     setEnrollNotice(null);
     toast(message || `Enrolled ${enrollSession?.studentName || 'student'}.`, 'success', 5000);
     refreshEnrolledFaces();
@@ -1160,6 +1165,7 @@ export default function AdminPanel() {
 
   const handleEnrollCancel = () => {
     setEnrollSession(null);
+    setEnrollChooserOpen(false);
     toast('Enrollment cancelled.', 'info');
   };
 
@@ -1963,10 +1969,12 @@ export default function AdminPanel() {
                     </div>
                   </div>
                   <p className="face-enroll-blurb">
-                    Pick a student, then click <strong>Start Enrollment</strong>{' '}
-                    (this device's browser camera) or <strong>Enroll from classroom
-                    camera</strong> (the camera the recognition uses). Follow the
-                    on-screen prompts until the captures finish.
+                    Pick a student, then click{' '}
+                    <strong>Start Enrollment</strong> and choose a camera:{' '}
+                    <strong>This device's camera</strong> (the browser's own
+                    camera) or <strong>Classroom camera</strong> (the camera
+                    the recognition uses). Follow the on-screen prompts until
+                    the captures finish.
                   </p>
                   <div className="face-enroll-picker">
                     <div className="face-enroll-field">
@@ -2070,19 +2078,29 @@ export default function AdminPanel() {
                     </span>
                     <button
                       className="btn btn-green"
-                      onClick={handleStartEnrollment}
+                      onClick={() => setEnrollChooserOpen((o) => !o)}
                       disabled={enrolling || !enrollStudentId || Boolean(enrollSession) || consentStatusFor(enrollStudentId) !== 'granted'}
                     >
                       <Camera size={16} /> {enrolling ? 'Starting…' : 'Start Enrollment'}
                     </button>
-                    <button
-                      className="btn btn-outline"
-                      onClick={handleStartClassroomEnrollment}
-                      disabled={enrolling || !enrollStudentId || Boolean(enrollSession) || consentStatusFor(enrollStudentId) !== 'granted'}
-                    >
-                      <ScanFace size={16} /> Enroll from classroom camera
-                    </button>
                   </div>
+                  {enrollChooserOpen && !enrolling && !enrollSession && (
+                    <div className="face-enroll-chooser">
+                      <span className="face-enroll-chooser-title">Choose a camera</span>
+                      <button
+                        className="btn btn-outline"
+                        onClick={() => { setEnrollChooserOpen(false); handleStartEnrollment(); }}
+                      >
+                        <Camera size={16} /> This device's camera
+                      </button>
+                      <button
+                        className="btn btn-outline"
+                        onClick={() => { setEnrollChooserOpen(false); handleStartClassroomEnrollment(); }}
+                      >
+                        <ScanFace size={16} /> Classroom camera
+                      </button>
+                    </div>
+                  )}
                   {enrollNotice && !enrollSession && (
                     <div className="face-enroll-status">
                       <ScanFace size={18} /> {enrollNotice}

@@ -489,11 +489,34 @@ export default function StudentProfile() {
       .delete()
       .eq('id', todayRecord.id);
 
-    setEditDeleting(false);
-
     if (deleteErr) {
+      setEditDeleting(false);
       setEditError(deleteErr.message || 'Failed to delete record.');
       if (toast) toast('Could not delete attendance record.', 'error');
+      return;
+    }
+
+    // A 204 from the DELETE does not prove a row was removed: RLS
+    // filters rows silently, so a teacher without the DELETE right
+    // gets a success answer and no deletion (policy 0028 now grants
+    // that right for their own classes). Read the row back and only
+    // report success when the GET finds nothing.
+    const { data: stillThere, error: verifyErr } = await supabase
+      .from('attendance_records')
+      .select('id')
+      .eq('id', todayRecord.id)
+      .maybeSingle();
+
+    setEditDeleting(false);
+
+    if (verifyErr) {
+      setEditError(verifyErr.message || 'Failed to delete record.');
+      if (toast) toast('Could not delete attendance record.', 'error');
+      return;
+    }
+
+    if (stillThere) {
+      setEditError('The record could not be deleted. Ask an administrator to remove it.');
       return;
     }
 

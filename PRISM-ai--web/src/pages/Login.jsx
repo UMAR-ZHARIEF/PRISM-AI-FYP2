@@ -100,11 +100,18 @@ export default function Login() {
       setSubmitting(false);
       return;
     }
-    // Sign-in succeeded; record acceptance of current Terms + Privacy.
-    // Failures here are non-fatal — the LegalGate component will re-catch
-    // unacceptable state on the next navigation. submitting stays true:
-    // the redirect effect above takes the user away from this page.
-    recordTermsAndPrivacyAcceptance().catch(() => {});
+    // Sign-in succeeded; record acceptance of current Terms + Privacy in
+    // the SAME click. The write is awaited so it commits before the user
+    // leaves this page: the redirect effect only runs afterwards, and the
+    // LegalGate check on the destination then always sees the recorded row.
+    const { error: acceptanceError } = await recordTermsAndPrivacyAcceptance();
+    if (acceptanceError) {
+      setErrorMessage('You must agree to the Terms of Service and Privacy Policy to continue.');
+      setSubmitting(false);
+      return;
+    }
+    // submitting stays true: the redirect effect above takes the user away
+    // from this page.
   };
 
   return (

@@ -57,10 +57,21 @@
  *
  * Sending: nodemailer + Gmail SMTP (GMAIL_APP_PASSWORD) or Brevo HTTPS
  * (BREVO_API_KEY), the same transports email-digest.js used (moved here,
- * not rewritten). With neither key set the module runs in DRY mode: every
- * composed email is logged in full under the [notices] prefix and nothing
- * leaves the machine. Bell rows are database rows and are written in every
- * mode.
+ * not rewritten). With neither key set the module runs in DRY mode: the
+ * subject and plain text of every composed email are logged in full (plus
+ * one line for the HTML part's size) under the [notices] prefix and
+ * nothing leaves the machine. Bell rows are database rows and are written
+ * in every mode.
+ *
+ * Email content (user decisions 2026-12-28): proper emails with a subject,
+ * a plain-text twin and a styled HTML part (table layout, inline styles,
+ * the web palette, the logo, a status chip, a portal button), the greeting
+ * uses the parent's own name from public.profiles.full_name (ONE batch
+ * read per run; a missing name falls back to 'Dear Parent or Guardian,'),
+ * the body links the live parent portal (SITE_URL + /parent) and the
+ * sign-off carries the school name (app_settings.school_name, fallback
+ * 'PRISM-AI Primary School'). The absent email keeps the sentence asking
+ * the parent to tell the class teacher the reason.
  *
  * Failure handling mirrors email-digest.js: every phase is guarded in its
  * own try/catch, per-email failures are logged and never crash the server,
@@ -80,6 +91,61 @@ function init(client) {
 const GMAIL_USER = 'forprojectdump@gmail.com';
 const GMAIL_FROM = `PRISM-AI School Attendance System <${GMAIL_USER}>`;
 const BREVO_SENDER = process.env.BREVO_SENDER_EMAIL || GMAIL_USER;
+
+// School name for the emails: app_settings.school_name when the
+// administrator set one, this fallback otherwise (user decision 2026-12-28:
+// proper emails signed off with the school name).
+const DEFAULT_SCHOOL_NAME = 'PRISM-AI Primary School';
+
+// Live parent portal of the deployment (user decision 2026-12-28: the email
+// links to the real portal, not a vague sentence). SITE_URL is the deploy
+// variable; the default is the live domain. Trailing slashes trimmed, then
+// the /parent path.
+function portalUrlFor() {
+  return (process.env.SITE_URL || 'https://prismaiapp.dpdns.org').replace(/\/+$/, '') + '/parent';
+}
+
+// The logo lives at the site root (Landing.jsx serves <img src="/logo.png">),
+// so the email header uses the portal URL's ORIGIN + /logo.png. URL first,
+// string split as the fallback for a value URL refuses to parse.
+function logoUrlFor(portalUrl) {
+  try {
+    return `${new URL(portalUrl).origin}/logo.png`;
+  } catch {
+    const base = String(portalUrl || '').split('/').slice(0, 3).join('/');
+    return `${base}/logo.png`;
+  }
+}
+
+// Escape every interpolated value in the HTML part: & < > " '.
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// '2026-12-28' -> '28 December 2026' in local words, hand-parsed so no UTC
+// Date pitfall can shift the day. Unparsable input returns null (the run
+// layer falls back to the raw day string).
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function dateTextFromDay(day) {
+  const m = typeof day === 'string' ? day.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/) : null;
+  if (!m) return null;
+  return `${Number(m[3])} ${MONTH_NAMES[Number(m[2]) - 1]} ${m[1]}`;
+}
+
+// '07:41' (the HH:MM the bell already uses) -> '7:41 AM' on the 12-hour
+// clock; 00:30 -> 12:30 AM, 12:00 -> 12:00 PM. Unparsable input returns
+// null so a caller can fall back instead of printing 'at null'.
+function timeTextFromHHMM(hhmm) {
+  const t = parseTime(hhmm);
+  if (!t) return null;
+  const h12 = t.h % 12 === 0 ? 12 : t.h % 12;
+  return `${h12}:${String(t.m).padStart(2, '0')} ${t.h < 12 ? 'AM' : 'PM'}`;
+}
 
 // Notes prefix of an auto-absent row. The camera rows start with
 // 'AI detection' (see the POST /api/attendance fanout in server.js); this
@@ -137,7 +203,7 @@ function formatHHMM(value) {
 async function readSettings() {
   const { data, error } = await supabase
     .from('app_settings')
-    .select('late_notice_enabled, late_notice_time, absent_notice_enabled, absent_notice_time')
+    .select('late_notice_enabled, late_notice_time, absent_notice_enabled, absent_notice_time, school_name')
     .eq('id', 1)
     .maybeSingle();
   if (error) throw new Error(`settings read failed: ${error.message}`);
@@ -146,7 +212,15 @@ async function readSettings() {
     late_notice_time: typeof data?.late_notice_time === 'string' ? data.late_notice_time : '',
     absent_notice_enabled: data?.absent_notice_enabled === true,
     absent_notice_time: typeof data?.absent_notice_time === 'string' ? data.absent_notice_time : '',
+    school_name: typeof data?.school_name === 'string' ? data.school_name : '',
   };
+}
+
+// The emails' school name: trimmed app_settings.school_name, the fallback
+// for an empty or missing value.
+function schoolNameFrom(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  return name || DEFAULT_SCHOOL_NAME;
 }
 
 // Paged auth.users -> id->email map, byte-for-byte the pattern of
@@ -182,16 +256,20 @@ function buildSender() {
   return { dry, mode, transporter };
 }
 
-// Send one composed email with the run's transport. Dry mode logs the whole
-// email under the [notices] prefix; the two real transports keep the same
-// per-email result shape and log lines as email-digest.js. Never throws.
+// Send one composed email with the run's transport. The message carries
+// BOTH parts (user decision 2026-12-28: a styled HTML email with a plain-
+// text twin): { to, parentId, subject, text, html }. Dry mode logs the
+// subject and the plain text in full plus one line saying an HTML part of N
+// characters is attached; the two real transports keep the same per-email
+// result shape and log lines as email-digest.js. Never throws.
 async function sendOneEmail(m, sender) {
   if (sender.dry) {
-    console.log(`[notices] DRY email → ${m.to} (parent ${m.parentId})\n[notices] DRY subject: ${m.subject}\n[notices] DRY body:\n${m.body}`);
+    console.log(`[notices] DRY email → ${m.to} (parent ${m.parentId})\n[notices] DRY subject: ${m.subject}\n[notices] DRY body:\n${m.text}`);
+    console.log(`[notices] DRY: an HTML part of ${String(m.html || '').length} characters is attached.`);
     return { ok: true, dry: true };
   }
   if (sender.mode === 'brevo') {
-    // Brevo HTTPS API path: one POST per email.
+    // Brevo HTTPS API path: one POST per email, htmlContent + textContent.
     try {
       const res = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
@@ -204,7 +282,8 @@ async function sendOneEmail(m, sender) {
           sender: { name: 'PRISM-AI School Attendance System', email: BREVO_SENDER },
           to: [{ email: m.to }],
           subject: m.subject,
-          textContent: m.body,
+          textContent: m.text,
+          htmlContent: m.html,
         }),
       });
       if (!res.ok) throw new Error(`Brevo HTTP ${res.status}`);
@@ -215,9 +294,9 @@ async function sendOneEmail(m, sender) {
       return { ok: false, error: e.message };
     }
   }
-  // Gmail SMTP path.
+  // Gmail SMTP path, text and html parts.
   try {
-    await sender.transporter.sendMail({ from: GMAIL_FROM, to: m.to, subject: m.subject, text: m.body });
+    await sender.transporter.sendMail({ from: GMAIL_FROM, to: m.to, subject: m.subject, text: m.text, html: m.html });
     console.log(`[notices] sent to ${m.to}`);
     return { ok: true };
   } catch (e) {
@@ -280,29 +359,180 @@ async function insertBellRows(ctx, recipients, title, body, dedupe = false) {
   return rows.length;
 }
 
-// Email body of a late/absent notice, plain lines in the style of
-// composeBody in email-digest.js.
-function composeNoticeBody(kind, info) {
-  const lines = [];
-  lines.push('Dear Parent/Guardian,', '');
+// Email content (user decisions 2026-12-28: proper emails, greeting with
+// the parent's own name, a link to the live parent portal, sign-off with
+// the school name, an absent email that still asks the parent to tell the
+// class teacher the reason, and a styled HTML part with a plain-text twin).
+// The wording lives ONCE per sentence here, and both parts (text and HTML)
+// read it, so the twin can never drift apart. No em dash anywhere.
+
+// Greeting: the parent's own name when the profile has one, the generic
+// line otherwise (missing/empty profile name, failed read).
+function greetingLine(parentName) {
+  const name = typeof parentName === 'string' ? parentName.trim() : '';
+  return name ? `Dear ${name},` : 'Dear Parent or Guardian,';
+}
+
+// First line of every email: who is writing and about which child.
+function introLine(info) {
+  return `This is a message from ${info.schoolName} about your child, ${info.childName} (Year ${info.yearNum} ${info.className}).`;
+}
+
+// The kind's main paragraph, shared by the text and HTML parts.
+function bodySentence(kind, info) {
   if (kind === 'late') {
-    lines.push(`${info.name} (Year ${info.yearNum} ${info.className}) was marked late at ${info.arrival} on ${info.date}.`, '');
-  } else {
-    lines.push(`${info.name} (Year ${info.yearNum} ${info.className}) was marked absent on ${info.date}.`, '');
+    return `${info.childName} arrived late today, ${info.dateText}, at ${info.timeText}. The teacher has recorded the arrival and your child is now in class.`;
   }
-  lines.push('Details are available in the PRISM-AI parent portal.', '');
-  lines.push('PRISM-AI School Attendance System');
+  if (kind === 'absent') {
+    return `${info.childName} has been marked absent today, ${info.dateText}. If your child is at home because of illness or another reason, please let the class teacher know.`;
+  }
+  // corrected. A removed record (nowStatus null) gets its own honest
+  // sentence, mirroring the approved removal wording of the bell, because
+  // "now marked null" would be nonsense; flagged to the main model.
+  if (info.nowStatus == null) {
+    return `Earlier today we sent you a message saying that ${info.childName} was marked ${info.earlierKind}. The school has checked the record and removed the attendance record for ${info.dateText}.`;
+  }
+  return `Earlier today we sent you a message saying that ${info.childName} was marked ${info.earlierKind}. The school has checked the record and corrected it: ${info.childName} is now marked ${info.nowStatus}.`;
+}
+
+// The paragraph that hands the parent to the portal (the URL follows on
+// its own line in the plain text, the button in the HTML).
+function portalSentence(kind) {
+  if (kind === 'late') {
+    return "If this is not correct, please contact the class teacher. You can also see your child's attendance record at any time in the parent portal:";
+  }
+  if (kind === 'absent') {
+    return "If you believe this is a mistake, the school will correct the record and you will receive a second message. You can also see your child's attendance record at any time in the parent portal:";
+  }
+  return "We are sorry for the confusion. You can see your child's attendance record at any time in the parent portal:";
+}
+
+// Automated-message footer, the same sentence in both parts.
+const EMAIL_FOOTER_LINE = "This is an automated message sent by the school's attendance system. Please do not reply to this email.";
+
+// The plain-text twin, exactly the approved wording: greeting / intro /
+// body / portal sentence + URL / sign-off / footer, blank lines between.
+function composePlainText(kind, info) {
+  const lines = [];
+  lines.push(greetingLine(info.parentName), '');
+  lines.push(introLine(info), '');
+  lines.push(bodySentence(kind, info), '');
+  lines.push(portalSentence(kind), info.portalUrl, '');
+  lines.push('Thank you,', info.schoolName, '');
+  lines.push(EMAIL_FOOTER_LINE);
   return lines.join('\n');
 }
 
-// Email body of a corrected notice, same plain-line style.
-function composeCorrectedBody(info) {
-  const lines = [];
-  lines.push('Dear Parent/Guardian,', '');
-  lines.push(info.correctedLine, '');
-  lines.push('Details are available in the PRISM-AI parent portal.', '');
-  lines.push('PRISM-AI School Attendance System');
-  return lines.join('\n');
+// The styled HTML part: an email-safe, table-based layout with INLINE
+// styles only (no <style> block, no scripts), in the web app's palette
+// (PRISM-ai--web/src/index.css): outer paper #F1E4C8, card #FAF1DA with a
+// #E8D9B5 border, ink #1F1A12 text, the kind colour on the status chip,
+// portal blue #2F75C9 for the button and #756A4F for the footer. Every
+// interpolated value goes through escapeHtml().
+function buildNoticeEmailHtml(kind, info) {
+  const chipText = kind === 'late' ? 'Arrived late' : kind === 'absent' ? 'Marked absent' : 'Record corrected';
+  const chipBg = kind === 'late' ? '#EA8534' : kind === 'absent' ? '#E04A3F' : '#4FA764';
+  const para = (text) => `<p style="margin:0 0 14px;color:#1F1A12;font-size:15px;line-height:1.6;">${text}</p>`;
+  const paragraphs = [
+    para(escapeHtml(greetingLine(info.parentName))),
+    para(escapeHtml(introLine(info))),
+    para(escapeHtml(bodySentence(kind, info))),
+    para(escapeHtml(portalSentence(kind))),
+  ].join('');
+  return [
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '<body style="margin:0;padding:0;background-color:#F1E4C8;">',
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F1E4C8;padding:24px;">',
+    '<tr><td align="center">',
+    '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:100%;background-color:#FAF1DA;border:1px solid #E8D9B5;border-radius:8px;">',
+    '<tr><td style="padding:28px 32px 24px 32px;">',
+    // Header: the logo beside the school name.
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px;">',
+    '<tr>',
+    `<td style="padding-right:12px;vertical-align:middle;"><img src="${escapeHtml(logoUrlFor(info.portalUrl))}" width="44" alt="PRISM-AI" style="width:44px;height:auto;display:block;border:0;" /></td>`,
+    `<td style="vertical-align:middle;font-size:18px;font-weight:bold;color:#1F1A12;">${escapeHtml(info.schoolName)}</td>`,
+    '</tr>',
+    '</table>',
+    // Status chip, white text on the kind colour.
+    `<p style="margin:0 0 18px;"><span style="display:inline-block;background-color:${chipBg};color:#ffffff;font-size:13px;font-weight:bold;padding:6px 12px;border-radius:999px;">${chipText}</span></p>`,
+    paragraphs,
+    // The portal button.
+    `<p style="margin:0 0 22px;"><a href="${escapeHtml(info.portalUrl)}" style="display:inline-block;background-color:#2F75C9;color:#ffffff;font-size:15px;font-weight:bold;text-decoration:none;padding:12px 20px;border-radius:6px;">Open the parent portal</a></p>`,
+    `<p style="margin:0;color:#1F1A12;font-size:15px;line-height:1.6;">Thank you,<br />${escapeHtml(info.schoolName)}</p>`,
+    '</td></tr>',
+    // Footer on the card, small and faint.
+    '<tr><td style="padding:0 32px 24px 32px;">',
+    `<p style="margin:12px 0 0;font-size:12px;line-height:1.5;color:#756A4F;">${escapeHtml(EMAIL_FOOTER_LINE)}</p>`,
+    '</td></tr>',
+    '</table>',
+    '</td></tr>',
+    '</table>',
+    '</body>',
+    '</html>',
+  ].join('');
+}
+
+// Fact block for the three composers: defaults applied once, so a missing
+// school name or parent name cannot leak "undefined" into an email.
+function emailInfo(facts) {
+  return {
+    parentName: typeof facts.parentName === 'string' && facts.parentName.trim() ? facts.parentName.trim() : null,
+    schoolName: schoolNameFrom(facts.schoolName),
+    childName: facts.childName,
+    yearNum: facts.yearNum,
+    className: facts.className,
+    dateText: facts.dateText,
+    timeText: facts.timeText || null,
+    portalUrl: facts.portalUrl,
+    earlierKind: facts.earlierKind || null,
+    nowStatus: facts.nowStatus === undefined ? null : facts.nowStatus,
+  };
+}
+
+// The three composers, one per kind. Each returns { subject, text, html }.
+function composeLateEmail(info) {
+  return {
+    subject: `${info.childName} arrived late on ${info.dateText}`,
+    text: composePlainText('late', info),
+    html: buildNoticeEmailHtml('late', info),
+  };
+}
+
+function composeAbsentEmail(info) {
+  return {
+    subject: `${info.childName} was marked absent on ${info.dateText}`,
+    text: composePlainText('absent', info),
+    html: buildNoticeEmailHtml('absent', info),
+  };
+}
+
+function composeCorrectedEmail(info) {
+  return {
+    subject: `Correction: ${info.childName}'s attendance on ${info.dateText}`,
+    text: composePlainText('corrected', info),
+    html: buildNoticeEmailHtml('corrected', info),
+  };
+}
+
+// ONE batch read of the parents' names per run (user decision 2026-12-28:
+// the greeting uses the parent's own name): profiles.id -> full_name for
+// every parent the run may email. A failed or empty read only means the
+// generic greeting.
+async function loadParentNameMap(parentIds) {
+  const names = new Map();
+  const ids = [...new Set(parentIds)].filter(Boolean);
+  if (ids.length === 0) return names;
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, full_name')
+    .in('id', ids);
+  if (error) throw new Error(`profiles read failed: ${error.message}`);
+  for (const p of data || []) {
+    const name = typeof p?.full_name === 'string' ? p.full_name.trim() : '';
+    if (p?.id && name) names.set(p.id, name);
+  }
+  return names;
 }
 
 // Pupils of the given classes. Resolved with the parent orchestrator
@@ -418,12 +648,23 @@ async function noticeStudent(ctx, rec, kind) {
       console.warn(`[notices] parent ${pid} has no email in auth.users: bell only for ${name} (${kind})`);
     } else {
       emailAddr = to;
-      const r = await sendOneEmail({
-        to,
-        parentId: pid,
-        subject: `PRISM-AI ${kind} notice for ${ctx.day}`,
-        body: composeNoticeBody(kind, { name, yearNum, className, arrival, date: ctx.day }),
-      }, ctx.sender);
+      // Proper email (user decision 2026-12-28): subject + plain text +
+      // styled HTML, greeting with the parent's own name, the 12-hour
+      // arrival time for late (falling back to the tick time so the email
+      // can never say 'at null'), the live portal link and the school's
+      // own sign-off. The bell wording above stays exactly as it was.
+      const info = emailInfo({
+        childName: name,
+        yearNum,
+        className,
+        parentName: ctx.parentNames.get(pid) || null,
+        schoolName: ctx.schoolName,
+        dateText: ctx.dateText,
+        timeText: kind === 'late' ? (timeTextFromHHMM(arrival) || timeTextFromHHMM(ctx.hhmm)) : null,
+        portalUrl: ctx.portalUrl,
+      });
+      const email = kind === 'late' ? composeLateEmail(info) : composeAbsentEmail(info);
+      const r = await sendOneEmail({ to, parentId: pid, subject: email.subject, text: email.text, html: email.html }, ctx.sender);
       emailState = r.ok ? (r.dry ? 'dry' : 'sent') : 'failed';
       if (r.ok) ctx.counters[kind].emails += 1;
     }
@@ -526,12 +767,19 @@ async function runCorrections(ctx, notices, statusByStudent) {
         console.warn(`[notices] parent ${p.row.parent_id} has no email: corrected bell only for ${name}`);
         continue;
       }
-      const r = await sendOneEmail({
-        to,
-        parentId: p.row.parent_id,
-        subject: `PRISM-AI corrected attendance notice for ${ctx.day}`,
-        body: composeCorrectedBody({ correctedLine }),
-      }, ctx.sender);
+      const info = emailInfo({
+        childName: name,
+        yearNum: st?.year_num,
+        className: st?.class_section?.name || 'Unknown class',
+        parentName: ctx.parentNames.get(p.row.parent_id) || null,
+        schoolName: ctx.schoolName,
+        dateText: ctx.dateText,
+        portalUrl: ctx.portalUrl,
+        earlierKind: kind,
+        nowStatus: cur,
+      });
+      const email = composeCorrectedEmail(info);
+      const r = await sendOneEmail({ to, parentId: p.row.parent_id, subject: email.subject, text: email.text, html: email.html }, ctx.sender);
       if (r.ok) ctx.correctedEmails += 1;
     }
 
@@ -591,6 +839,13 @@ async function runNotices({ now = new Date(), settings = null } = {}) {
       correctedEmails: 0,
       getEmailMap,
       existingNotices: new Set(),
+      // Email facts for this run (user decisions 2026-12-28): the school's
+      // own name (app_settings, fallback), the live parent portal link and
+      // the day in local words; the parents' names fill in below.
+      schoolName: schoolNameFrom(cfg.school_name),
+      portalUrl: portalUrlFor(),
+      dateText: dateTextFromDay(day) || day,
+      parentNames: new Map(),
     };
 
     // ── 1. Auto-absent (absent switch on, valid time, reached) ───────────
@@ -649,6 +904,26 @@ async function runNotices({ now = new Date(), settings = null } = {}) {
         ctx.existingNotices.add(`${n.student_id}|${n.kind}|${n.parent_id}`);
       }
 
+      // ONE batch read of the parent names per run (user decision): the ids
+      // come from today's attendance rows (their parent links) and from
+      // today's notice rows (corrections). A failed read only means the
+      // generic greeting.
+      try {
+        const parentIds = new Set();
+        for (const r of rows) {
+          for (const link of r.student?.parent_links || []) {
+            if (link.parent_id) parentIds.add(link.parent_id);
+          }
+        }
+        for (const n of notices) {
+          if (n.parent_id) parentIds.add(n.parent_id);
+        }
+        ctx.parentNames = await loadParentNameMap([...parentIds]);
+      } catch (e) {
+        console.warn('[notices] parent name read failed, the greeting falls back:', e.message);
+        ctx.parentNames = new Map();
+      }
+
       // ── 3. Late notices, then absent notices (after auto-absent, so the
       //       rows the module just wrote are noticed in the same tick) ────
       for (const kind of ['late', 'absent']) {
@@ -701,4 +976,4 @@ async function runNotices({ now = new Date(), settings = null } = {}) {
   }
 }
 
-module.exports = { init, runNotices, localDateStr, parseTime, timeReached, AUTO_ABSENT_NOTE_PREFIX };
+module.exports = { init, runNotices, localDateStr, parseTime, timeReached, AUTO_ABSENT_NOTE_PREFIX, composeLateEmail, composeAbsentEmail, composeCorrectedEmail };

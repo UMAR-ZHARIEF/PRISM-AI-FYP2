@@ -464,6 +464,112 @@
   margin-bottom: 24px;
 }
 
+/* === HISTORY BY DAY (package H46: the teacher's day-by-day list) === */
+.attendance-hist {
+  margin-top: 36px;
+  padding: 26px 24px;
+}
+.attendance-hist-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.attendance-hist-eyebrow { font-size: 26px; }
+.attendance-hist-controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.attendance-hist-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.attendance-hist-label {
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.attendance-hist-select,
+.attendance-hist-date {
+  font-family: var(--mono);
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.attendance-hist-quick {
+  display: flex;
+  gap: 8px;
+}
+.attendance-hist-quickbtn {
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 14px;
+  padding: 6px 14px;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+  clip-path: var(--cut-pill);
+  transition: transform 0.15s;
+}
+.attendance-hist-quickbtn:hover { transform: translateY(-1px); }
+.attendance-hist-status {
+  font-family: var(--accent);
+  font-size: 20px;
+  color: var(--ink-soft);
+  margin: 0;
+  padding: 18px 4px;
+}
+.attendance-hist-auto {
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.attendance-hist-opencell { text-align: right; }
+.attendance-hist-open {
+  padding: 7px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.attendance-hist-note {
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--ink-soft);
+  margin: 10px 0 0;
+}
+.attendance-hist-empty {
+  font-family: var(--accent);
+  font-size: 18px;
+  color: var(--ink);
+  opacity: 0.7;
+  text-align: center;
+  padding: 32px 12px;
+}
+.attendance-hist-tablewrap { overflow-x: auto; }
+@media (max-width: 640px) {
+  .attendance-hist { padding: 20px 16px; }
+  .attendance-hist-head,
+  .attendance-hist-controls {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .attendance-hist-quick { flex-wrap: wrap; }
+}
+
 /* === RESPONSIVE ========================================== */
 @media (max-width: 900px) {
   .marking-header { flex-direction: column; align-items: flex-start; gap: 16px; }

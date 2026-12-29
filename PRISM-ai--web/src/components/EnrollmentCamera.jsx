@@ -49,11 +49,11 @@ const CAMERA_ERROR_COPY = {
   },
   NotFoundError: {
     title: 'No camera found.',
-    body: 'Plug a webcam into this device, or use the button Enroll from classroom camera. Then click Close and start again.',
+    body: 'Plug a webcam into this device, or click Close and start again, then choose Classroom camera.',
   },
   OverconstrainedError: {
     title: 'No camera found.',
-    body: 'Plug a webcam into this device, or use the button Enroll from classroom camera. Then click Close and start again.',
+    body: 'Plug a webcam into this device, or click Close and start again, then choose Classroom camera.',
   },
   NotReadableError: {
     title: 'The camera is used by another app.',

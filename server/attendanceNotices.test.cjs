@@ -19,8 +19,11 @@ const an = require('./attendance-notices');
 //                         parent_links: [{ parent_id }] }
 //   notices               attendance_notices rows (with id)
 //   notifications         existing notifications rows (bell dedupe reads)
+//   profiles              profiles rows: { id, full_name } (parent names)
 //   users                 auth.users rows: { id, email }
 //   failWritesFor         table name whose writes return an error
+// Reads are journalled in __reads (table + ops per read), so the tests can
+// prove structural rules like ONE batch profiles read per run.
 let autoId = 0;
 
 function makeFakeClient(state = {}) {
@@ -30,11 +33,13 @@ function makeFakeClient(state = {}) {
     students: [],
     notices: [],
     notifications: [],
+    profiles: [],
     users: [],
     failWritesFor: null,
     ...state,
   };
   const journal = [];
+  const reads = [];
 
   function tableRows(table) {
     if (table === 'attendance_records') return s.attendance;
@@ -87,6 +92,9 @@ function makeFakeClient(state = {}) {
     if (table === 'attendance_notices' || table === 'notifications') {
       return { data: applyOps(tableRows(table), ops).map((r) => ({ ...r })), error: null };
     }
+    if (table === 'profiles') {
+      return { data: applyOps(s.profiles, ops).map((r) => ({ ...r })), error: null };
+    }
     return { data: null, error: { message: `fake client: unexpected read on ${table}` } };
   }
 
@@ -128,6 +136,7 @@ function makeFakeClient(state = {}) {
   const client = {
     __state: s,
     __journal: journal,
+    __reads: reads,
     from(table) {
       const ops = [];
       const b = { write: null, returning: false };
@@ -145,9 +154,11 @@ function makeFakeClient(state = {}) {
         insert(payload) { b.write = { type: 'insert', payload }; return builder; },
         maybeSingle() {
           // Only the app_settings read uses this.
+          reads.push({ table, ops: ops.map((o) => ({ fn: o.fn, args: o.args })), single: true });
           return Promise.resolve({ data: s.settings ? { ...s.settings } : null, error: null });
         },
         then(resolve, reject) {
+          if (!b.write) reads.push({ table, ops: ops.map((o) => ({ fn: o.fn, args: o.args })), single: false });
           Promise.resolve(b.write ? runWrite(table, ops, b.write, b.returning) : read(table, ops)).then(resolve, reject);
         },
       };
@@ -209,21 +220,23 @@ function attendance(overrides = {}) {
 const PARENT_USER = { id: 'p1', email: 'parent@example.com' };
 
 // Basic state for a late-notice run: one late row, one parent with an
-// email, late switch on and reached.
+// email and a profile name (the greeting uses it), late switch on and
+// reached.
 function lateCase(state = {}) {
   return {
     settings: settings({ late_notice_enabled: true, late_notice_time: '07:30' }),
     attendance: [attendance()],
     students: [student()],
+    profiles: [{ id: 'p1', full_name: 'Encik Razak' }],
     users: [PARENT_USER],
     ...state,
   };
 }
 
-const ENV_KEYS = ['GMAIL_APP_PASSWORD', 'BREVO_API_KEY', 'BREVO_SENDER_EMAIL'];
+const ENV_KEYS = ['GMAIL_APP_PASSWORD', 'BREVO_API_KEY', 'BREVO_SENDER_EMAIL', 'SITE_URL'];
 
-// Start each test from a clean env for the three send-mode keys and put
-// the originals back afterwards (same helper as emailDigest.test.cjs).
+// Start each test from a clean env for the send-mode keys and SITE_URL (so
+// portalUrl is deterministic) and put the originals back afterwards.
 function setEnv(t, values) {
   const saved = {};
   for (const k of ENV_KEYS) saved[k] = process.env[k];
@@ -292,6 +305,168 @@ test('localDateStr: a local morning timestamp lands on its own day', () => {
 
 test('AUTO_ABSENT_NOTE_PREFIX is the auto row marker the pages look for', () => {
   assert.equal(an.AUTO_ABSENT_NOTE_PREFIX, 'Automatically marked absent');
+});
+
+// Facts for the composer unit tests (the same facts as the SAMPLES block
+// in the round's notes file).
+const SAMPLE_INFO = {
+  parentName: 'Encik Razak',
+  schoolName: 'PRISM-AI Primary School',
+  childName: 'Ahmad Irfan',
+  yearNum: 1,
+  className: 'Bestari',
+  dateText: '28 December 2026',
+  timeText: '8:45 AM',
+  portalUrl: 'https://prismaiapp.dpdns.org/parent',
+};
+
+// ── Email content: composers, greeting, HTML part ────────────────────────────
+
+test('composers: the three subjects carry the child and the date in local words', () => {
+  assert.equal(an.composeLateEmail(SAMPLE_INFO).subject, 'Ahmad Irfan arrived late on 28 December 2026');
+  assert.equal(an.composeAbsentEmail(SAMPLE_INFO).subject, 'Ahmad Irfan was marked absent on 28 December 2026');
+  assert.equal(
+    an.composeCorrectedEmail({ ...SAMPLE_INFO, earlierKind: 'late', nowStatus: 'present' }).subject,
+    "Correction: Ahmad Irfan's attendance on 28 December 2026"
+  );
+});
+
+test('composers: each returns a plain text twin and a styled HTML part', () => {
+  for (const email of [
+    an.composeLateEmail(SAMPLE_INFO),
+    an.composeAbsentEmail(SAMPLE_INFO),
+    an.composeCorrectedEmail({ ...SAMPLE_INFO, earlierKind: 'absent', nowStatus: 'present' }),
+  ]) {
+    assert.equal(typeof email.text, 'string');
+    assert.equal(typeof email.html, 'string');
+    assert.ok(email.text.length > 0 && email.html.length > 0);
+    assert.ok(email.html.includes('<table'), 'the HTML part is a table layout');
+    assert.ok(!email.html.includes('<style'), 'no style block: inline styles only');
+    assert.ok(!email.html.includes('<script'), 'no scripts');
+  }
+});
+
+test('greeting: the parent\'s own name, and the fallback when the name is missing', () => {
+  const late = an.composeLateEmail(SAMPLE_INFO);
+  assert.ok(late.text.startsWith('Dear Encik Razak,'));
+  assert.ok(late.html.includes('Dear Encik Razak,'));
+  const anon = an.composeLateEmail({ ...SAMPLE_INFO, parentName: null });
+  assert.ok(anon.text.startsWith('Dear Parent or Guardian,'));
+  assert.ok(anon.html.includes('Dear Parent or Guardian,'));
+});
+
+test('late email wording: local words for the date, 12-hour clock for the time', () => {
+  const late = an.composeLateEmail(SAMPLE_INFO);
+  assert.ok(late.text.includes('Ahmad Irfan arrived late today, 28 December 2026, at 8:45 AM.'));
+  assert.ok(late.text.includes('The teacher has recorded the arrival and your child is now in class.'));
+  assert.ok(late.html.includes('Ahmad Irfan arrived late today, 28 December 2026, at 8:45 AM.'));
+});
+
+test('absent email keeps the sentence asking the parent to tell the class teacher the reason', () => {
+  const absent = an.composeAbsentEmail(SAMPLE_INFO);
+  assert.ok(absent.text.includes('If your child is at home because of illness or another reason, please let the class teacher know.'));
+  assert.ok(absent.html.includes('please let the class teacher know.'));
+});
+
+test('HTML part: portal link, logo URL, chip text, portal button, no raw ampersand from a name like A & B', () => {
+  const html = an.composeLateEmail({ ...SAMPLE_INFO, childName: 'A & B', parentName: 'Puan Siti <siti@example.com>' }).html;
+  assert.ok(html.includes('https://prismaiapp.dpdns.org/parent'), 'the portal link');
+  assert.ok(html.includes('https://prismaiapp.dpdns.org/logo.png'), 'the logo URL');
+  assert.ok(html.includes('alt="PRISM-AI"'), 'the logo alt text');
+  assert.ok(html.includes('Arrived late'), 'the late chip text');
+  assert.ok(html.includes('Open the parent portal'), 'the button text');
+  assert.ok(html.includes('A &amp; B'), 'the child name is escaped');
+  assert.ok(html.includes('Puan Siti &lt;siti@example.com&gt;'), 'the parent name is escaped');
+  assert.ok(!html.includes('A & B'), 'no raw ampersand pair from the name');
+  const corrected = an.composeCorrectedEmail({ ...SAMPLE_INFO, earlierKind: 'late', nowStatus: 'absent' }).html;
+  assert.ok(corrected.includes('Record corrected'), 'the corrected chip text');
+  const absent = an.composeAbsentEmail(SAMPLE_INFO).html;
+  assert.ok(absent.includes('Marked absent'), 'the absent chip text');
+});
+
+test('greeting fallback through the run: a parent with no profile name gets the generic greeting', async (t) => {
+  setEnv(t, {});
+  const logs = t.mock.method(console, 'log');
+  const client = makeFakeClient(lateCase({ profiles: [] }));
+  an.init(client);
+  const result = await an.runNotices({ now: NOW() });
+  assert.deepEqual(result.late, { bells: 2, emails: 1 });
+  const joined = logs.mock.calls.map((c) => c.arguments.join('\n')).join('\n');
+  assert.ok(joined.includes('Dear Parent or Guardian,'), 'the generic greeting');
+  assert.ok(!joined.includes('Dear Parent/Guardian,'), 'the old generic greeting is gone');
+});
+
+test('schoolName: fallback when app_settings has no school_name, the real name when it does', async (t) => {
+  setEnv(t, {});
+  // Fallback: the fake app_settings row has no school_name.
+  const logs = t.mock.method(console, 'log');
+  const client = makeFakeClient(lateCase());
+  an.init(client);
+  await an.runNotices({ now: NOW() }); // no settings param: fresh read
+  let joined = logs.mock.calls.map((c) => c.arguments.join('\n')).join('\n');
+  assert.ok(joined.includes('This is a message from PRISM-AI Primary School about your child'), 'the fallback name');
+
+  // Real name: the fresh app_settings read carries school_name.
+  const logs2 = t.mock.method(console, 'log');
+  const client2 = makeFakeClient(lateCase({
+    settings: settings({ late_notice_enabled: true, late_notice_time: '07:30', school_name: 'Sekolah Kebangsaan PRISM-AI' }),
+  }));
+  an.init(client2);
+  await an.runNotices({ now: NOW() });
+  joined = logs2.mock.calls.map((c) => c.arguments.join('\n')).join('\n');
+  assert.ok(joined.includes('This is a message from Sekolah Kebangsaan PRISM-AI about your child'), 'the school\'s own name');
+});
+
+test('parent names: exactly ONE batch profiles read per run, with every parent id in it', async (t) => {
+  setEnv(t, {});
+  const client = makeFakeClient(lateCase({
+    students: [student(), student({ id: 's2', class_section_id: 'c1', parent_links: [{ parent_id: 'p2' }] })],
+    attendance: [attendance(), attendance({ student_id: 's2' })],
+    users: [PARENT_USER, { id: 'p2', email: 'parent2@example.com' }],
+    profiles: [{ id: 'p1', full_name: 'Encik Razak' }, { id: 'p2', full_name: 'Puan Aminah' }],
+  }));
+  an.init(client);
+  const result = await an.runNotices({ now: NOW() });
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.late, { bells: 4, emails: 2 }, 'teacher + parent per pupil, one email each');
+  const profileReads = client.__reads.filter((r) => r.table === 'profiles');
+  assert.equal(profileReads.length, 1, 'one batch read for all parent names');
+  const inOp = profileReads[0].ops.find((o) => o.fn === 'in');
+  assert.deepEqual(inOp.args, ['id', ['p1', 'p2']], 'both parents in one .in() call');
+});
+
+test('corrected email when the record was removed: the email says the record was removed', async (t) => {
+  setEnv(t, {});
+  const logs = t.mock.method(console, 'log');
+  const client = makeFakeClient({
+    settings: settings(),
+    attendance: [], // the record was removed entirely
+    students: [student()],
+    notices: [{
+      id: 'n3',
+      student_id: 's1',
+      date: DAY,
+      kind: 'late',
+      parent_id: 'p1',
+      email: 'parent@example.com',
+      bell_sent: true,
+      email_state: 'dry',
+      corrected_at: null,
+    }],
+    users: [PARENT_USER],
+  });
+  an.init(client);
+  const result = await an.runNotices({ now: NOW() });
+  assert.equal(result.error, undefined);
+  assert.equal(result.corrected, 1);
+  const joined = logs.mock.calls.map((c) => c.arguments.join('\n')).join('\n');
+  assert.ok(joined.includes('The school has checked the record and removed the attendance record for 28 December 2026.'), 'the removal sentence, never "now marked null"');
+});
+
+test('escaping: a name with an ampersand is escaped in the HTML and raw in the plain text', () => {
+  const email = an.composeLateEmail({ ...SAMPLE_INFO, childName: 'A & B' });
+  assert.ok(email.text.includes('A & B'), 'the plain text twin stays raw');
+  assert.ok(email.html.includes('A &amp; B'), 'the HTML part escapes it');
 });
 
 // ── Gates: off / not reached / invalid ───────────────────────────────────────
@@ -456,12 +631,17 @@ test('dry mode: the whole email is logged under the [notices] prefix', async (t)
   const result = await an.runNotices({ now: NOW() });
   assert.deepEqual(result.late, { bells: 2, emails: 1 }, 'a dry send still counts as done');
   const joined = logs.mock.calls.map((c) => c.arguments.join('\n')).join('\n');
-  assert.ok(joined.includes('[notices] DRY subject: PRISM-AI late notice for 2026-12-28'));
-  assert.ok(joined.includes('Dear Parent/Guardian,'));
-  assert.ok(joined.includes('Aisyah Lim (Year 1 Bestari) was marked late at 07:41 on 2026-12-28.'));
-  assert.ok(joined.includes('Details are available in the PRISM-AI parent portal.'));
-  assert.ok(joined.includes('PRISM-AI School Attendance System'));
-  assert.ok(!joined.includes('PRISM-AI absence notice'), 'the old digest subject is gone');
+  assert.ok(joined.includes('[notices] DRY subject: Aisyah Lim arrived late on 28 December 2026'));
+  assert.ok(joined.includes('Dear Encik Razak,'), 'the greeting uses the parent\'s own name');
+  assert.ok(joined.includes('This is a message from PRISM-AI Primary School about your child, Aisyah Lim (Year 1 Bestari).'));
+  assert.ok(joined.includes('Aisyah Lim arrived late today, 28 December 2026, at 7:41 AM.'), 'the arrival time is on the 12-hour clock');
+  assert.ok(joined.includes("If this is not correct, please contact the class teacher. You can also see your child's attendance record at any time in the parent portal:"));
+  assert.ok(joined.includes('https://prismaiapp.dpdns.org/parent'), 'the live portal link');
+  assert.ok(joined.includes('Thank you,\nPRISM-AI Primary School'), 'the school name signs off');
+  assert.ok(joined.includes("This is an automated message sent by the school's attendance system. Please do not reply to this email."));
+  assert.ok(/an HTML part of \d+ characters is attached/.test(joined), 'the HTML part size line');
+  assert.ok(!joined.includes('PRISM-AI late notice for'), 'the old subject is gone');
+  assert.ok(!joined.includes('Dear Parent/Guardian,'), 'the old generic greeting is gone');
 });
 
 test('BREVO_API_KEY set: the notice email goes through the Brevo HTTPS API', async (t) => {
@@ -478,9 +658,11 @@ test('BREVO_API_KEY set: the notice email goes through the Brevo HTTPS API', asy
   assert.equal(call.method, 'POST');
   assert.equal(call.headers['api-key'], 'brevo-test-key-123');
   assert.equal(call.body.to[0].email, 'parent@example.com');
-  assert.equal(call.body.subject, `PRISM-AI late notice for ${DAY}`);
+  assert.equal(call.body.subject, 'Aisyah Lim arrived late on 28 December 2026');
   assert.equal(call.body.sender.name, 'PRISM-AI School Attendance System');
-  assert.ok(call.body.textContent.includes('Aisyah Lim'));
+  assert.ok(call.body.textContent.includes('Aisyah Lim arrived late today, 28 December 2026, at 7:41 AM.'));
+  assert.ok(call.body.htmlContent.includes('https://prismaiapp.dpdns.org/parent'), 'the HTML part carries the portal link');
+  assert.ok(call.body.htmlContent.includes('https://prismaiapp.dpdns.org/logo.png'), 'the HTML part carries the logo URL');
   const notice = writesFor(client, 'attendance_notices')[0];
   assert.equal(notice.payload[0].email_state, 'sent', 'a real send records sent, not dry');
 });
@@ -589,6 +771,7 @@ test('manual absent after the time: noticed within the same run', async (t) => {
 test('correction: a sent notice whose status changed sends the corrected bell + email once', async (t) => {
   setEnv(t, {});
   // Switches are OFF on purpose: a correction must not depend on them.
+  const logs = t.mock.method(console, 'log');
   const client = makeFakeClient({
     settings: settings(),
     attendance: [attendance({ status: 'present', arrival_time: '07:12:00' })],
@@ -616,6 +799,14 @@ test('correction: a sent notice whose status changed sends the corrected bell + 
   assert.equal(bell.payload.length, 2, 'teacher + parent');
   assert.equal(bell.payload[0].title, 'Aisyah Lim attendance corrected');
   assert.equal(bell.payload[0].body, 'Earlier today you were told Aisyah Lim was marked late. The school corrected the record: now marked present.');
+
+  // The corrected EMAIL (plain text part, dry logged): the new wording,
+  // and the profile-less state means the generic greeting.
+  const joined = logs.mock.calls.map((c) => c.arguments.join('\n')).join('\n');
+  assert.ok(joined.includes(`[notices] DRY subject: Correction: Aisyah Lim's attendance on 28 December 2026`));
+  assert.ok(joined.includes('Earlier today we sent you a message saying that Aisyah Lim was marked late. The school has checked the record and corrected it: Aisyah Lim is now marked present.'));
+  assert.ok(joined.includes('Dear Parent or Guardian,'), 'no profile name: the generic greeting');
+  assert.equal(client.__reads.filter((r) => r.table === 'profiles').length, 1, 'one batch profiles read for the run');
 
   const upd = writesFor(client, 'attendance_notices').find((j) => j.type === 'update');
   assert.ok(upd, 'corrected_at is set');

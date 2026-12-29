@@ -1581,6 +1581,30 @@
   align-items: center;
   flex-wrap: wrap;
 }
+/* Camera chooser under the single Start Enrollment button: a small paper
+   plate offering the browser camera or the classroom camera. Buttons stack
+   full width, so the plate stays readable at 390 px. */
+.face-enroll-chooser {
+  margin-top: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  box-shadow: var(--shadow-paper);
+}
+.face-enroll-chooser-title {
+  font-family: var(--body);
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.face-enroll-chooser .btn {
+  width: 100%;
+  justify-content: center;
+}
 .face-enroll-select {
   flex: 1 1 320px;
   min-width: 240px;

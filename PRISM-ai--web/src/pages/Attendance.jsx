@@ -1,16 +1,18 @@
 import { useState, useMemo, useContext } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Check, X, Clock, ClipboardCheck, Users, ChevronRight, UserX } from 'lucide-react';
+import { useParams, Link, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Check, X, Clock, ClipboardCheck, Users, ChevronRight, UserX, Download, UserCheck } from 'lucide-react';
 import { classColors } from '../data/mockData';
 import { YearContext } from '../layouts/dashboardContexts';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../contexts/AuthContext';
+import { supabase } from '../lib/supabase';
 import { SkeletonCard } from '../components/Skeleton';
 import useYears from '../hooks/useYears';
 import useClassSections from '../hooks/useClassSections';
 import useStudents from '../hooks/useStudents';
 import useAttendance from '../hooks/useAttendance';
 import useMarkAttendance from '../hooks/useMarkAttendance';
+import useClassAttendanceHistory from '../hooks/useClassAttendanceHistory';
 import './Attendance.css';
 
 // Package E: the camera's notes prefix is the only camera signal. The
@@ -74,6 +76,49 @@ function dateInWords(isoDate) {
   });
 }
 
+// H46: YYYY-MM-DD n days before today, in local time.
+function isoDaysAgo(days) {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// H46: YYYY-MM-DD of the first day of the current month, in local time.
+function firstOfMonthISO() {
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-01`;
+}
+
+// H46: a strict YYYY-MM-DD check (a value like 2026-02-30 is rejected) for
+// the optional ?date= the History by day table links with.
+function isValidISODate(value) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+}
+
+// H46: "Mon, 22 December 2026" from a YYYY-MM-DD string. Parsed piece by
+// piece in local time and assembled here so the comma after the weekday is
+// always there (same parsing as dateInWords).
+function historyDayLabel(isoDate) {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  const weekday = date.toLocaleDateString('en-GB', { weekday: 'short' });
+  const month = date.toLocaleDateString('en-GB', { month: 'long' });
+  return `${weekday}, ${d} ${month} ${y}`;
+}
+
+// H46: one CSV field, quoted only when the value needs it.
+function csvCell(value) {
+  const text = String(value);
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
 export default function Attendance() {
   const { year, className } = useParams();
   const toast = useToast();
@@ -87,7 +132,16 @@ export default function Attendance() {
   // teacher can pick any date up to today on the class picker to correct a
   // past day. PickerView and MarkingView both receive this date.
   const todayISO = todayISODate();
-  const [dateISO, setDateISO] = useState(() => todayISODate());
+  // H46: the Date box stays the source on the hub. An optional ?date=YYYY-MM-DD
+  // on the class page address (the History by day table's "Open day" links)
+  // opens that class on that day when it is a valid date not in the future
+  // (the Date box's own rule); anything else keeps today's behaviour unchanged.
+  const [pickedDateISO, setPickedDateISO] = useState(() => todayISODate());
+  const [searchParams] = useSearchParams();
+  const urlDateISO = searchParams.get('date');
+  const dateISO = className && isValidISODate(urlDateISO) && urlDateISO <= todayISO
+    ? urlDateISO
+    : pickedDateISO;
   const dateString = dateInWords(dateISO);
 
   // Future dates are not allowed: the input's max hides them and this guard
@@ -95,7 +149,7 @@ export default function Attendance() {
   const handleDateChange = (event) => {
     const next = event.target.value;
     if (!next) return;
-    setDateISO(next > todayISO ? todayISO : next);
+    setPickedDateISO(next > todayISO ? todayISO : next);
   };
 
   // Picker mode renders one branch; marking mode renders another. Render both
@@ -258,6 +312,14 @@ function PickerView({ selectedYear, dateString, dateISO, onDateChange }) {
     });
   }, [visibleSections, yearStudents, todayRecords]);
 
+  // H46: the History by day select lists the teacher's own classes, the same
+  // sections list the cards use (My Classes scope). The section only renders
+  // for teachers, so myClassSectionIds is an array here.
+  const historyClasses = useMemo(() => {
+    const allow = new Set(myClassSectionIds || []);
+    return sectionStats.filter(s => allow.has(s.id));
+  }, [sectionStats, myClassSectionIds]);
+
   return (
     <div className="attendance-page">
       <div className="page-header attendance-header">
@@ -394,7 +456,221 @@ function PickerView({ selectedYear, dateString, dateISO, onDateChange }) {
           ))}
         </div>
       )}
+
+      {/* H46: the teacher's day-by-day history, one row per marked day, under
+          the class cards. Rendered once the class list has resolved and the
+          cards show at least one class; a teacher without a homeroom gets
+          the no-class sentence inside instead of the controls. */}
+      {isTeacher && !loading && !sectionsError && sectionStats.length > 0 && (
+        <HistoryByDay
+          classes={historyClasses}
+          noHomeroom={!hasHomeroom}
+          selectedYear={selectedYear}
+        />
+      )}
     </div>
+  );
+}
+
+/* ============================================================
+   HISTORY BY DAY (package H46): the teacher's day-by-day list
+   ============================================================ */
+function HistoryByDay({ classes, noHomeroom, selectedYear }) {
+  const todayISO = todayISODate();
+
+  // The picked class: defaults to the first one and falls back to it when a
+  // year change takes the picked id out of the list. A teacher with a single
+  // class never sees the select (classes.length > 1 guard below).
+  const [pickedClassId, setPickedClassId] = useState(null);
+  const pickedClass = classes.find(c => c.id === pickedClassId) || classes[0] || null;
+  const classId = pickedClass ? pickedClass.id : null;
+
+  // The range: the last 30 days up to today by default.
+  const [fromDate, setFromDate] = useState(() => isoDaysAgo(29));
+  const [toDate, setToDate] = useState(() => todayISODate());
+
+  const { data, loading, error } = useClassAttendanceHistory(classId, fromDate, toDate);
+
+  const handleClassChange = (event) => {
+    setPickedClassId(event.target.value);
+  };
+
+  // No future dates (the Date box's own rule), and From never lands after To.
+  const handleFromChange = (event) => {
+    const next = event.target.value;
+    if (!next) return;
+    const clamped = next > todayISO ? todayISO : next;
+    setFromDate(clamped);
+    if (clamped > toDate) setToDate(clamped);
+  };
+  const handleToChange = (event) => {
+    const next = event.target.value;
+    if (!next) return;
+    setToDate(next > todayISO ? todayISO : next);
+  };
+
+  const setLastDays = (days) => {
+    setFromDate(isoDaysAgo(days - 1));
+    setToDate(todayISO);
+  };
+  const setThisMonth = () => {
+    setFromDate(firstOfMonthISO());
+    setToDate(todayISO);
+  };
+
+  // "Open day" links straight to the class page of that day, the same shape
+  // the class cards link with plus the ?date= the class page reads.
+  const openDayHref = (date) => (
+    `/dashboard/attendance/${pickedClass.yearNum || selectedYear}/${pickedClass.name}?date=${date}`
+  );
+
+  // The rows shown, built in the browser; a UTF-8 BOM keeps Excel happy,
+  // the same as the Reports export.
+  const exportCsv = () => {
+    if (!pickedClass || data.length === 0) return;
+    const header = ['Date', 'Marked', 'Present', 'Absent', 'Late'].join(',');
+    const lines = data.map(day => [
+      historyDayLabel(day.date),
+      `${day.marked} of ${pickedClass.total} pupils`,
+      day.present,
+      day.absent,
+      day.late,
+    ].map(csvCell).join(','));
+    const csv = [header].concat(lines).join('\n') + '\n';
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `prism-ai-class-history-${selectedYear || pickedClass.yearNum}-${pickedClass.name}-${fromDate}-to-${toDate}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // A teacher without a homeroom class: the Reports page's no-class sentence.
+  if (noHomeroom) {
+    return (
+      <div className="card attendance-hist">
+        <span className="tape tl" />
+        <div className="attendance-hist-empty">
+          No class is assigned to you yet. Attendance reports appear here once the administrator assigns you a homeroom class.
+          <br />
+          You can still mark attendance for a class from Manual Attendance.
+        </div>
+      </div>
+    );
+  }
+
+  // The option label follows the cards: the year prefix only when the year
+  // is not already fixed by the year picker.
+  const classOptionLabel = (c) => (selectedYear ? c.name : `Year ${c.yearNum} ${c.name}`);
+
+  return (
+    <section className="card attendance-hist" aria-label="History by day">
+      <span className="tape tl" />
+      <div className="attendance-hist-head">
+        <span className="eyebrow attendance-hist-eyebrow">History by day</span>
+        <button
+          type="button"
+          className="btn btn-outline attendance-hist-export"
+          onClick={exportCsv}
+          disabled={loading || Boolean(error) || data.length === 0}
+        >
+          <Download size={16} /> Export CSV
+        </button>
+      </div>
+      <div className="attendance-hist-controls">
+        {classes.length > 1 && (
+          <label className="attendance-hist-field">
+            <span className="attendance-hist-label">Class</span>
+            <select
+              className="attendance-hist-select"
+              value={classId || ''}
+              onChange={handleClassChange}
+            >
+              {classes.map(c => (
+                <option key={c.id} value={c.id}>{classOptionLabel(c)}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="attendance-hist-field">
+          <span className="attendance-hist-label">From</span>
+          <input
+            type="date"
+            className="attendance-hist-date"
+            max={todayISO}
+            value={fromDate}
+            onChange={handleFromChange}
+          />
+        </label>
+        <label className="attendance-hist-field">
+          <span className="attendance-hist-label">To</span>
+          <input
+            type="date"
+            className="attendance-hist-date"
+            max={todayISO}
+            value={toDate}
+            onChange={handleToChange}
+          />
+        </label>
+        <div className="attendance-hist-quick" role="group" aria-label="Quick ranges">
+          <button type="button" className="attendance-hist-quickbtn" onClick={() => setLastDays(7)}>7 days</button>
+          <button type="button" className="attendance-hist-quickbtn" onClick={() => setLastDays(30)}>30 days</button>
+          <button type="button" className="attendance-hist-quickbtn" onClick={setThisMonth}>This month</button>
+        </div>
+      </div>
+
+      {loading && (
+        <p className="attendance-hist-status">Loading the history...</p>
+      )}
+      {!loading && error && (
+        <p className="attendance-hist-status">Could not load the history. Please try again.</p>
+      )}
+      {!loading && !error && data.length === 0 && (
+        <p className="attendance-hist-status">No marks in this range.</p>
+      )}
+      {!loading && !error && data.length > 0 && (
+        <div className="attendance-hist-tablewrap">
+          <table className="attendance-hist-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Marked</th>
+                <th>Present</th>
+                <th>Absent</th>
+                <th>Late</th>
+                <th aria-label="Open day" />
+              </tr>
+            </thead>
+            <tbody>
+              {data.map(day => (
+                <tr key={day.date}>
+                  <td>{historyDayLabel(day.date)}</td>
+                  <td className="tnum">{day.marked} of {pickedClass.total} pupils</td>
+                  <td className="tnum">{day.present}</td>
+                  <td className="tnum">
+                    {day.absent}
+                    {day.automatic > 0 && (
+                      <span className="attendance-hist-auto">{' '}({day.automatic} automatic)</span>
+                    )}
+                  </td>
+                  <td className="tnum">{day.late}</td>
+                  <td className="attendance-hist-opencell">
+                    <Link className="btn btn-outline attendance-hist-open" to={openDayHref(day.date)}>
+                      Open day
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <p className="attendance-hist-note">Days without any mark are not listed.</p>
+    </section>
   );
 }
 
@@ -402,7 +678,7 @@ function PickerView({ selectedYear, dateString, dateISO, onDateChange }) {
    MARKING VIEW — mark attendance for one class section
    ============================================================ */
 function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
-  const { profile } = useAuth();
+  const { profile, user } = useAuth();
   const isTeacher = profile?.role === 'teacher';
 
   // Resolve :year + :className -> class section row (we need its id).
@@ -452,6 +728,10 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
   const [saveProgress, setSaveProgress] = useState({ done: 0, total: 0 });
   // Item 27: set before a second save over records that already exist.
   const [replaceConfirmOpen, setReplaceConfirmOpen] = useState(false);
+  // Bulk "Mark All Present" progress (0 total = idle): the same pair the
+  // Dashboard's bulk button keeps.
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState({ done: 0, total: 0 });
 
   // A date change can only come from the picker view (the Date control lives
   // there), which unmounts this view, so a fresh mount always starts from
@@ -468,6 +748,11 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
   );
 
   const chosenDateIsPast = dateISO !== todayISODate();
+  // FX1b: the bulk button shows for any date the page can hold (today or a
+  // past day from the picker); a future date never shows it. The page's own
+  // guards already keep dateISO at today or earlier, this mirrors that rule
+  // at the button.
+  const dateIsFuture = dateISO > todayISODate();
 
   // D3: recognise records written by the camera. The camera write stores
   // marked_by null (server.js, notes "AI detection from ...") while every
@@ -739,6 +1024,160 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
     await saveMarks(toSave);
   };
 
+  // FX1b: bulk "Mark All Present" for this class, copied from the
+  // Dashboard's handleMarkAllPresent (P1). Only the scope differs: the
+  // roster is this class's students, the write date is the page's dateISO
+  // (today or a past day from the picker), and the audit metadata keeps the
+  // Dashboard's classFilter key with this page's classSectionId as value.
+  const handleMarkAllPresent = async () => {
+    if (bulkBusy) return;
+    const roster = students;
+    if (roster.length === 0) {
+      toast('No students in this view yet — nothing to mark', 'info');
+      return;
+    }
+    // The Dashboard's wording for a fully named class, filled from this
+    // page's own props.
+    const scopeLabel = `all students in Year ${yearNum} ${className}`;
+    // D3: a record with no marker (marked_by empty) is a camera check-in,
+    // the same signal the Dashboard's bulk write skips. Package E: an
+    // automatic absent row is NOT camera work, so it is not skipped and
+    // this write overwrites it like any teacher row.
+    const cameraMarkedIds = new Set(
+      (existingRecords || [])
+        .filter(r => !r.marked_by && !(r.notes || '').startsWith(AUTO_ABSENT_NOTE_PREFIX))
+        .map(r => r.student_id)
+    );
+    const skippedCount = roster.filter(s => cameraMarkedIds.has(s.id)).length;
+    // The date word follows the acted-on date: "today" only when the page
+    // holds today, the chosen date in words for a past day.
+    const dateWord = dateISO === todayISODate() ? 'today' : dateString;
+    const confirmed = window.confirm(
+      skippedCount > 0
+        ? `Mark ${scopeLabel} present for ${dateWord} (${roster.length} student${roster.length === 1 ? '' : 's'})? ${skippedCount} ${skippedCount === 1 ? 'student was' : 'students were'} already marked by the camera today and will be skipped. This overwrites any other existing status.`
+        : `Mark ${scopeLabel} present for ${dateWord} (${roster.length} student${roster.length === 1 ? '' : 's'})? This overwrites any existing status.`
+    );
+    if (!confirmed) return;
+
+    setBulkBusy(true);
+    setBulkProgress({ done: 0, total: roster.length });
+
+    // Keep any existing arrival time (e.g. an earlier AI check-in) when the
+    // record already exists; new rows start with no arrival time.
+    const arrivalByStudent = new Map(
+      (existingRecords || []).map(r => [r.student_id, r.arrival_time ?? null])
+    );
+
+    // Intentional: everyone is stamped 'present' regardless of arrival time;
+    // late status is only derived on the AI camera path. No client marked_at
+    // (defect L8, same rule as useMarkAttendance): the column's DB default
+    // stamps server time on insert. Camera check-ins are not in rows, so
+    // their mark for this date stays as is.
+    const rows = roster
+      .filter(s => !cameraMarkedIds.has(s.id))
+      .map(s => ({
+        student_id: s.id,
+        date: dateISO,
+        status: 'present',
+        arrival_time: arrivalByStudent.get(s.id) ?? null, // keep any AI check-in time
+        notes: 'Marked all present (bulk)',
+        marked_by: user ? user.id : null,
+      }));
+
+    // Chunked upsert so one oversized payload can't fail the whole batch;
+    // savedIds lets the notifications below go out for real successes only.
+    const CHUNK = 50;
+    const savedIds = [];
+    let ok = 0;
+    let failed = 0;
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK);
+      const { error: upsertError } = await supabase
+        .from('attendance_records')
+        .upsert(chunk, { onConflict: 'student_id,date' });
+      if (upsertError) {
+        failed += chunk.length;
+        console.error('Mark All Present: chunk failed', upsertError);
+      } else {
+        ok += chunk.length;
+        chunk.forEach(r => savedIds.push(r.student_id));
+      }
+      setBulkProgress({ done: Math.min(i + CHUNK, rows.length), total: rows.length });
+    }
+
+    // One audit row for the whole action. classFilter keeps the Dashboard's
+    // metadata key; the value here is this page's classSectionId.
+    const { error: auditError } = await supabase.from('audit_logs').insert({
+      actor_id: user ? user.id : null,
+      action: 'attendance.bulk_present',
+      metadata: { count: ok, classFilter: classSectionId },
+    });
+    if (auditError) console.warn('Mark All Present: audit log insert failed:', auditError.message);
+
+    // Fire-and-forget notification fanout: one row per recipient per saved
+    // student (homeroom teacher + every linked parent). Failures are
+    // logged, never surfaced to the caller. homeroom_teacher_id rides in
+    // on useStudents' class_section embed.
+    if (savedIds.length > 0) {
+      (async () => {
+        try {
+          const { data: links, error: linkError } = await supabase
+            .from('parent_students')
+            .select('student_id, parent_id')
+            .in('student_id', savedIds);
+          if (linkError) throw linkError;
+
+          const parentsByStudent = new Map();
+          (links || []).forEach((l) => {
+            if (!l.parent_id) return;
+            if (!parentsByStudent.has(l.student_id)) parentsByStudent.set(l.student_id, []);
+            parentsByStudent.get(l.student_id).push(l.parent_id);
+          });
+
+          const actorName = profile?.full_name || user?.email || 'Staff';
+          const rosterById = new Map(roster.map(s => [s.id, s]));
+          const notifRows = [];
+          for (const sid of savedIds) {
+            const s = rosterById.get(sid);
+            if (!s) continue;
+            const recipients = new Set();
+            if (s.class_section?.homeroom_teacher_id) recipients.add(s.class_section.homeroom_teacher_id);
+            (parentsByStudent.get(sid) || []).forEach((pid) => recipients.add(pid));
+            recipients.forEach((rid) => notifRows.push({
+              recipient_id: rid,
+              scope: 'user',
+              type: 'attendance',
+              title: `${s.full_name} marked present`,
+              body: `Marked all present (bulk) by ${actorName} on ${dateISO}.`,
+            }));
+          }
+          if (notifRows.length === 0) return;
+          const { error: nErr } = await supabase.from('notifications').insert(notifRows);
+          if (nErr) console.warn('[Mark All Present notification fanout] insert failed:', nErr.message);
+        } catch (e) {
+          console.warn('[Mark All Present notification fanout] failed:', e);
+        }
+      })();
+    }
+
+    setBulkBusy(false);
+    setBulkProgress({ done: 0, total: 0 });
+
+    if (failed === 0) {
+      toast(
+        skippedCount > 0
+          ? `Marked ${ok} student${ok === 1 ? '' : 's'} present. ${skippedCount} ${skippedCount === 1 ? 'was' : 'were'} skipped: the camera marked them today.`
+          : `Marked ${ok} student${ok === 1 ? '' : 's'} present`,
+        'success'
+      );
+    } else if (ok > 0) {
+      toast(`Marked ${ok} present, but ${failed} could not be saved — please try again`, 'warning');
+    } else {
+      toast('Could not mark anyone present — please try again', 'error');
+    }
+    if (ok > 0 && refreshAttendance) refreshAttendance();
+  };
+
   const initialLoading = sectionsLoading || studentsLoading || attendanceLoading;
 
   return (
@@ -763,6 +1202,13 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
               ? `Saving ${saveProgress.done}/${saveProgress.total}`
               : `${markedCount} of ${totalStudents} marked`}
           </span>
+          {/* FX1b: bulk button beside Submit; the page's guards keep dateISO
+              at today or earlier, so only a future date hides it. */}
+          {!dateIsFuture && (
+            <button className="btn btn-outline" onClick={handleMarkAllPresent} disabled={bulkBusy}>
+              <UserCheck size={16} /> {bulkBusy ? `Marking ${bulkProgress.done}/${bulkProgress.total}...` : 'Mark All Present'}
+            </button>
+          )}
           <button
             className={`btn ${locked ? 'btn-outline' : 'btn-green'} btn-submit`}
             disabled={!allMarked || locked || saving}
