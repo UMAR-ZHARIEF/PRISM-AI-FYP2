@@ -25,10 +25,10 @@ function toneForPct(pct) {
 
 // Coarse colour for the dominant-emotion chip.
 const EMOTION_TONES = {
-  focused: 'g', attentive: 'g', calm: 'g', engaged: 'g', happy: 'g', joy: 'g',
+  focused: 'g', happy: 'g', attentive: 'g', calm: 'g', engaged: 'g', joy: 'g',
   neutral: 'y', tired: 'y',
-  sad: 'r', angry: 'r', disgust: 'r', fear: 'r', distracted: 'r', drowsy: 'r',
-  anxious: 'r', confused: 'r',
+  upset: 'r', worried: 'r', sad: 'r', angry: 'r', disgust: 'r', fear: 'r',
+  distracted: 'r', drowsy: 'r', anxious: 'r', confused: 'r',
 };
 
 const AVA_COLORS = ['r', 'y', 'g', 'o', 'k'];

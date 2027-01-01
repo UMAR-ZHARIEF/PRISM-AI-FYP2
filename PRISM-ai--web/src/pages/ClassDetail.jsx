@@ -364,9 +364,11 @@ export default function ClassDetail() {
             >
               <Download size={16} /> Export CSV
             </button>
-            <Link to={`/dashboard/attendance/${yearNum}/${className}`} className="btn btn-green">
-              <ClipboardCheck size={16} /> Manual Attendance
-            </Link>
+            {isTeacher && (
+              <Link to={`/dashboard/attendance/${yearNum}/${className}`} className="btn btn-green">
+                <ClipboardCheck size={16} /> Manual Attendance
+              </Link>
+            )}
           </div>
         )}
       </div>

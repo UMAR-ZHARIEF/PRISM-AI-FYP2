@@ -1,5 +1,5 @@
 import { useState, useMemo, useContext } from 'react';
-import { useParams, Link, useSearchParams } from 'react-router-dom';
+import { useParams, Link, useSearchParams, Navigate } from 'react-router-dom';
 import { ArrowLeft, Check, X, Clock, ClipboardCheck, Users, ChevronRight, UserX, Download, UserCheck } from 'lucide-react';
 import { classColors } from '../data/mockData';
 import { YearContext } from '../layouts/dashboardContexts';
@@ -156,6 +156,11 @@ export default function Attendance() {
   // branches from this single component so all hook calls stay top-level.
   const { profile } = useAuth();
   const isTeacher = profile?.role === 'teacher';
+  // Manual Attendance is the teacher's: an administrator is sent to the
+  // dashboard with the role notice, also when the address is typed by hand.
+  if (!isTeacher) {
+    return <Navigate to="/dashboard?denied=1" replace />;
+  }
 
   if (!className) {
     const targetYear = isTeacher
