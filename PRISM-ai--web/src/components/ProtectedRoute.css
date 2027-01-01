@@ -39,3 +39,14 @@
   flex-shrink: 0;
 }
 .role-denied-notice-close:hover { color: var(--red, #E04A3F); }
+
+/* The notice renders ABOVE the whole dashboard layout, so its auto margins
+   centre it across the full viewport and the fixed 260px sidebar covers its
+   left part on desktop. Keep clear of the sidebar the way .dashboard-main
+   does. Desktop only: phone widths have no sidebar. */
+@media (min-width: 769px) {
+  .role-denied-notice:has(+ .dashboard-layout) {
+    margin: 16px 16px 0 calc(260px + 16px);
+    max-width: min(1216px, calc(100% - 292px));
+  }
+}

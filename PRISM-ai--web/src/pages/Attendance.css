@@ -560,6 +560,12 @@
   padding: 32px 12px;
 }
 .attendance-hist-tablewrap { overflow-x: auto; }
+/* The header's dashed line stopped before the "Open day" column: the empty
+   header cell of that column did not carry it. Draw the line once, across
+   the whole header row. */
+.attendance-hist-tablewrap thead tr > * {
+  border-bottom: 2px dashed var(--ink);
+}
 @media (max-width: 640px) {
   .attendance-hist { padding: 20px 16px; }
   .attendance-hist-head,

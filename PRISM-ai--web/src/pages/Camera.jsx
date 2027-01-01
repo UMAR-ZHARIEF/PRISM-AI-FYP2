@@ -65,6 +65,10 @@ export default function Camera() {
   // typed stream address in cameraCustom.
   const [cameraInfo, setCameraInfo] = useState(null);
   const [cameraPick, setCameraPick] = useState('');
+  // True only after the teacher changes the select herself: the page's own
+  // auto-sync must not count as a touch, so the picker keeps following the
+  // camera in use until she does.
+  const cameraTouchedRef = useRef(false);
   const [cameraCustom, setCameraCustom] = useState('');
   const [cameraBusy, setCameraBusy] = useState(false);
   const [cameraMsg, setCameraMsg] = useState('');
@@ -165,9 +169,11 @@ export default function Camera() {
     return () => { clearInterval(fast); clearTimeout(stop); };
   }, [startupDeadline, proc.running, fetchProc]);
 
-  // Preselect the camera really in use, but only before the teacher touches
-  // the select: the cameraPick !== '' guard keeps a manual selection or a
-  // typed stream address across the 10 s polls. buildCameraPickerOptions
+  // Preselect the camera really in use, but only until the teacher changes
+  // the select herself: the cameraTouchedRef guard keeps a manual selection
+  // or a typed stream address across the 10 s polls (the page's own auto-sync
+  // does not count as a touch, and a successful Save clears the touch so the
+  // picker follows the saved camera again). buildCameraPickerOptions
   // chooses the listed camera's number, or the extra "Current camera" option
   // when the line holds a stream address, so the select's value always
   // matches a real option. Before, a stream address left cameraPick at ''
@@ -175,7 +181,7 @@ export default function Camera() {
   // selected while the card showed the stream address (defect of 00:35 on
   // 2026-12-22).
   useEffect(() => {
-    if (!cameraInfo || cameraPick !== '') return;
+    if (!cameraInfo || cameraTouchedRef.current) return;
     setCameraPick(buildCameraPickerOptions(cameraInfo).selected);
   }, [cameraInfo, cameraPick]);
 
@@ -323,6 +329,9 @@ export default function Camera() {
       let body = null;
       try { body = await r.json(); } catch { /* non-JSON */ }
       if (r.ok && body?.current) {
+        // Saved: the picker follows the saved camera again, so clear the
+        // touch before fetchCamera re-syncs the select below.
+        cameraTouchedRef.current = false;
         setCameraMsg(`Camera saved: ${body.current}. Press Start AI.`);
         await fetchCamera();
       } else {
@@ -533,7 +542,7 @@ export default function Camera() {
                 className="live-cam-camera-select"
                 aria-label="Connected cameras"
                 value={cameraPick}
-                onChange={(e) => setCameraPick(e.target.value)}
+                onChange={(e) => { cameraTouchedRef.current = true; setCameraPick(e.target.value); }}
               >
                 {cameraInfo.connected.length === 0 && (
                   <option value="" disabled>No connected camera found; type a stream address instead</option>

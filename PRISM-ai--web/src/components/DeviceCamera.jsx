@@ -130,6 +130,9 @@ const DeviceCamera = forwardRef(function DeviceCamera(_, ref) {
   const handleFrameBusy = () => {
     // The session was refused (unknown, or another one is live): the loop
     // and the camera stop, and the status line carries the busy sentence.
+    // A 409 that arrives only because THIS page is stopping (stop() has
+    // already ended the session and cleared the line) stays silent.
+    if (stopRequestedRef.current) return;
     haltCamera();
     setStatusText(DEVICE_BUSY_TEXT);
     const settle = settleRef.current;
