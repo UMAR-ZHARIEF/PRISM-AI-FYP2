@@ -4228,6 +4228,13 @@ async function startAiProcess(req, opts = {}) {
   // is armed and no tree kill happens; the bounded retry asks for the camera
   // again through startAiProcess, same counter, AI_CAMERA_RETRY_MS apart.
   const noteCameraErrorLine = (line) => {
+    if (aiIntentionalStop) {
+      // A stop is in flight: the operator closed this camera on purpose, so
+      // this line is a side effect of the stop, not a camera error. No retry
+      // and no sentence on the page.
+      console.log(`[AI] camera error line ignored while a stop is in flight: ${line.trim()}`);
+      return;
+    }
     aiCameraError = line.slice('[CAMERA_ERROR] '.length).trim();
     aiLastError = aiCameraError;
     if (standbyState.standby) {
@@ -4301,6 +4308,14 @@ async function startAiProcess(req, opts = {}) {
       aiCameraError = null;
       aiLastError = null;
       aiCameraRetrying = false; // the camera opened: any retry cycle is over (defect D7)
+      // The camera being open IS the AI being up: a session that sees no
+      // face never posts a detection, so the status stayed 'offline' while
+      // pictures flowed.
+      liveData.aiStatus = 'online';
+    } else if (events.closed) {
+      // The camera closed without a user's stop (a retry cycle, a silent
+      // camera): the link is down until it opens again.
+      liveData.aiStatus = 'offline';
     } else if (events.ready) {
       // The start owed to this child (a user start or restart, the enrolment
       // come-back or a camera retry): the fresh spawn could not ask for the

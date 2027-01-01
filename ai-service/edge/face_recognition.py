@@ -1824,11 +1824,17 @@ def run_standby(args, app_holder, emotion_engine, db_holder):
             # contract), then close and go back to ready below.
             print("[STANDBY] camera silent", flush=True)
         if reason == 'video_end':
-            # A stream read failed mid-run: say so as a camera error so the
-            # back end's bounded retry re-asks the camera (the same help a
-            # failed open already gets), instead of resting in standby
-            # forever after one failed read.
-            print("[CAMERA_ERROR] the stream read ended by itself (video end)", flush=True)
+            if _shutdown_requested.is_set() or (STANDBY and _standby is not None and _standby.stop_requested.is_set()):
+                # The stream ended because the back end or the operator is
+                # stopping us: a clean close, not a camera error. The back
+                # end's retry must not re-open a camera the user just closed.
+                print("[INFO] Video ended during stop: closing quietly.", flush=True)
+            else:
+                # A stream read failed mid-run: say so as a camera error so
+                # the back end's bounded retry re-asks the camera (the same
+                # help a failed open already gets), instead of resting in
+                # standby forever after one failed read.
+                print("[CAMERA_ERROR] the stream read ended by itself (video end)", flush=True)
         # ── Clean close, the same order as the classic flow: AI worker off,
         # reader off, bounded release. A release that hangs ends the program
         # (os._exit below) so the system frees the device, as today.

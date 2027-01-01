@@ -635,6 +635,21 @@ def _choose_index_route(source):
         "and the cable, then unplug it and plug it in again.")
 
 
+def no_picture_sentence(source_text, limit_s):
+    """One sentence for 'opened but no picture', true for the source kind."""
+    if str(source_text).rstrip('/').endswith('/device-stream'):
+        # The internal relay of the device that opened the camera page: no
+        # user name, password or power switch exists here; the page that
+        # shares the camera stopped sending frames.
+        return (f"the device camera feed {source_text} gave no picture within "
+                f"{limit_s:g} s. The page that shares this device's camera "
+                "closed or stopped sending; open the Camera page and press "
+                "Start AI again.")
+    return (f"the camera stream {source_text} gave no picture within "
+            f"{limit_s:g} s. Check the address, its user name and "
+            "password, and that the camera has power.")
+
+
 def _open_stream(source, timeout_ms):
     """Open a stream address or file the way open_capture always did.
 
@@ -655,9 +670,8 @@ def _open_stream(source, timeout_ms):
         # No capture to probe or release: the stranded call is left in its
         # daemon thread. Same sentence a failed probe produces.
         raise camera_source.CameraError(
-            f"the camera stream {camera_source.describe_source(source)} gave no picture within "
-            f"{first_frame_limit_s:g} s. Check the address, its user name and "
-            "password, and that the camera has power.")
+            no_picture_sentence(camera_source.describe_source(source),
+                                first_frame_limit_s))
     ok, fps, _reason = camera_source.probe(
         cap, first_frame_limit_s=first_frame_limit_s,
         min_fps=camera_source.MIN_FPS_STREAM)
@@ -671,9 +685,8 @@ def _open_stream(source, timeout_ms):
         return cap
     camera_source.release_capture(cap, timeout=1.0)
     raise camera_source.CameraError(
-        f"the camera stream {camera_source.describe_source(source)} gave no picture within "
-        f"{first_frame_limit_s:g} s. Check the address, its user name and "
-        "password, and that the camera has power.")
+        no_picture_sentence(camera_source.describe_source(source),
+                            first_frame_limit_s))
 
 
 class FeedMetrics:
