@@ -337,6 +337,11 @@ export default function Camera() {
 
   // --- Helpers -------------------------------------------------------------
   const aiOnline = proc.available === true && proc.running && ai.status === 'online';
+  // The pill's on truth (2026-12-29 fix): the live picture flows when the
+  // supervised child runs and the back end's stream probe is ready, a weaker
+  // bar than aiOnline (which also waits for Python's own POSTs), so the pill
+  // says "AI Online" while the picture is on screen.
+  const pillOn = aiOnline || (proc.running === true && proc.streamReady === true);
   // Right after a Start click the server reports the standby program with its
   // camera still closed: say "Opening the camera..." instead of the wrong
   // "AI service is not running" (walk 2026-12-21 review finding 3).
@@ -424,10 +429,10 @@ export default function Camera() {
           <p className="page-subtitle">Live AI face-recognition camera feed, real-time arrival detection, and automated attendance logging.</p>
         </div>
         <div className="page-header-actions">
-          <span className={`live-cam-ai-pill ${aiOnline ? 'is-on' : 'is-off'}`}>
+          <span className={`live-cam-ai-pill ${pillOn ? 'is-on' : 'is-off'}`}>
             <span className="live-cam-ai-dot" />
-            {/* The pill speaks the Service badge's words (defect D7, T6): while a start cycle runs (models loading, camera opening, retrying) it says "Starting up…", not "AI Offline". */}
-            {aiOnline ? 'AI Online' : cycleOpening ? 'Starting up…' : 'AI Offline'}
+            {/* The pill reads "AI Online" once the live picture flows (pillOn: the child runs and its stream is ready), even before Python's own POSTs flip aiOnline; while a start cycle runs and the picture is not ready it says "Starting up…" (defect D7, T6). */}
+            {pillOn ? 'AI Online' : cycleOpening ? 'Starting up…' : 'AI Offline'}
           </span>
         </div>
       </div>

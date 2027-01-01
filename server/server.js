@@ -346,6 +346,13 @@ function resetIfNewDay() {
 // kill via /api/ai/start and /api/ai/stop. Separate from `aiStatus` in
 // liveData (which only reflects whether Python has POSTed recently).
 let aiProcess = null;
+// The resolved --camera argument the current child was spawned with (a digit,
+// a stream address, or the device receiver's internal MJPEG address for the
+// browser camera). Kept beside aiProcess so startAiProcess can compare a
+// waiting standby child against today's camera choice: asking a child that
+// was spawned for another camera to open would show the old camera. Cleared
+// when the child is gone (exit and spawn-error handlers).
+let aiCameraArg = null;
 let aiStartedAt = null;
 let aiLastExitCode = null;
 let aiLastExitAt = null;
@@ -4105,30 +4112,55 @@ async function startAiProcess(req, opts = {}) {
   // and the lines the program prints.
   if (aiProcess && aiProcess.exitCode === null && standbyState.standby) {
     const child = aiProcess;
-    // A user start begins a fresh camera-retry budget, like a spawn does.
-    if (req) aiCameraRetries = 0;
-    console.log(`[AI] start: the standby camera program (pid ${child.pid}) opens its camera; no new process is spawned`);
-    const answer = await startStandbyCamera();
-    if (!answer.ok) {
-      const why = answer.reason || `HTTP ${answer.status}`;
-      const err = new Error(`The standby camera program did not start the camera (${why}). Use Restart AI to reload the camera program.`);
-      err.status = 500;
-      throw err;
+    // Today's camera argument for the waiting child: the same resolution a
+    // fresh spawn builds through cameraArgFor, with cameraSource() read once
+    // and reused. The receiver hands its address out lazily, so the browser
+    // value becomes the receiver's internal MJPEG address here without
+    // starting the receiver: the comparison alone needs no listen.
+    const cameraSourceNow = cameraSource();
+    const wantedArg = cameraSourceNow === cameraPick.BROWSER_CAMERA_VALUE ? deviceStream.streamUrl() : cameraSourceNow;
+    if (aiCameraArg !== wantedArg) {
+      // The waiting child keeps the --camera argument it was spawned with
+      // (aiCameraArg). The chosen camera changed while it waited (the camera
+      // change route ends its own waiting child, but the .env line can also
+      // be edited by hand): asking it to open would show the OLD camera, so
+      // it is ended with a full exit and a fresh child spawns below with
+      // today's argument, owing its start exactly as a spawn does.
+      console.log('[AI] the waiting program held another camera: a fresh program starts');
+      const stopped = await stopAiProcessAndWait({ fullExit: true, keepDeviceSession: true });
+      if (!stopped && aiProcess && aiProcess.exitCode === null) {
+        const err = new Error('The waiting camera program did not end; use Restart AI to reload the camera program.');
+        err.status = 500;
+        throw err;
+      }
+      // The child ended: fall through to the fresh spawn below.
+    } else {
+      // A user start begins a fresh camera-retry budget, like a spawn does.
+      if (req) aiCameraRetries = 0;
+      console.log(`[AI] start: the standby camera program (pid ${child.pid}) opens its camera; no new process is spawned`);
+      const answer = await startStandbyCamera();
+      if (!answer.ok) {
+        const why = answer.reason || `HTTP ${answer.status}`;
+        const err = new Error(`The standby camera program did not start the camera (${why}). Use Restart AI to reload the camera program.`);
+        err.status = 500;
+        throw err;
+      }
+      // The camera ask was accepted: the opening truth holds from here until
+      // the cycle really ends (camera open, retries used up, or a stop), the
+      // same truth a scheduled retry reports (defect D7). Without it the first
+      // answers of a cycle say cameraRetrying=false and the page flips to its
+      // idle truth before the first try even fails (T6 2026-12-23, 15 s flip).
+      // A refused ask throws above, so a start that failed never sets the truth.
+      aiCameraRetrying = true; // the camera is opening: /api/ai/process reports it (defect D7)
+      if (req) logAudit(req.actor.id, 'ai.start', null, { pid: child.pid, standby: true });
+      return { pid: child.pid, startedAt: aiStartedAt };
     }
-    // The camera ask was accepted: the opening truth holds from here until
-    // the cycle really ends (camera open, retries used up, or a stop), the
-    // same truth a scheduled retry reports (defect D7). Without it the first
-    // answers of a cycle say cameraRetrying=false and the page flips to its
-    // idle truth before the first try even fails (T6 2026-12-23, 15 s flip).
-    // A refused ask throws above, so a start that failed never sets the truth.
-    aiCameraRetrying = true; // the camera is opening: /api/ai/process reports it (defect D7)
-    if (req) logAudit(req.actor.id, 'ai.start', null, { pid: child.pid, standby: true });
-    return { pid: child.pid, startedAt: aiStartedAt };
   }
 
+  const childCameraArg = await cameraArgFor(cameraSourceArg);
   const child = spawn(py.cmd, [
     ...py.args, script,
-    '--camera', await cameraArgFor(cameraSourceArg),
+    '--camera', childCameraArg,
     '--det-size', String(settings.det_size),
     '--threshold', String(settings.match_threshold),
     '--classroom', String(settings.classroom_label),
@@ -4155,6 +4187,7 @@ async function startAiProcess(req, opts = {}) {
   });
 
   aiProcess = child;
+  aiCameraArg = childCameraArg; // the camera this child was spawned with (standby comparison)
   aiStartedAt = new Date().toISOString();
   aiLastExitCode = null;
   aiLastExitAt = null;
@@ -4344,6 +4377,7 @@ async function startAiProcess(req, opts = {}) {
     if (code === AI_EXIT_GPU_REQUIRED && !aiLastError) aiLastError = GPU_REQUIRED_MSG;
     if (aiProcess === child) {
       aiProcess = null;
+      aiCameraArg = null; // the camera argument died with the child
       // The standby flags belong to this child alone: a standby child that
       // really exits is handled exactly as today, but its flags must not
       // leak into the next child (contract 2026-12-21). The owed camera
@@ -4374,7 +4408,10 @@ async function startAiProcess(req, opts = {}) {
   });
   child.on('error', (err) => {
     console.error('[AI] Spawn error:', err);
-    if (aiProcess === child) aiProcess = null;
+    if (aiProcess === child) {
+      aiProcess = null;
+      aiCameraArg = null; // a failed spawn never opened a camera: nothing to remember
+    }
   });
 
   if (req) logAudit(req.actor.id, 'ai.start', null, { pid: child.pid });
@@ -4468,6 +4505,7 @@ const AI_STOP_GRACE_MS = 15 * 1000;
 // AI_STOP_GRACE_MS.
 function stopAiProcessAndWait(options = {}) {
   const fullExit = options.fullExit === true;
+  const keepDeviceSession = options.keepDeviceSession === true;
   return new Promise((resolve) => {
     // An armed crash auto-restart must not outlive an operator stop/restart:
     // when no child is running this call is the ONLY thing standing between
@@ -4493,7 +4531,8 @@ function stopAiProcessAndWait(options = {}) {
       void cameraRelease.check();
       // The process ending releases its camera: the browser-camera session
       // frees with it.
-      endLiveDeviceSession();
+      // The K7 path (a waiting child that held ANOTHER camera) keeps the device session: it belongs to the page that opened it for the fresh child.
+      if (!keepDeviceSession) endLiveDeviceSession();
       finish(true);
     });
     const endStandbyByKill = () => {

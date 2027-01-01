@@ -296,10 +296,16 @@ function init({ port = DEFAULT_PORT, silenceMs = DEFAULT_SILENCE_MS, onSessionEn
       res.write(`--${BOUNDARY}\r\n`);
       res.write(buildPart(frame.buffer));
     }, PUMP_INTERVAL_MS);
-    res.on('close', () => { clearInterval(pump); receiver.releaseReader(res); });
-    res.on('error', () => {
+    console.log(`[DEVICE-STREAM] reader connected (readers=${receiver.state ? receiver.state().readers : 'n/a'})`);
+    res.on('close', () => {
       clearInterval(pump);
       receiver.releaseReader(res);
+      console.log('[DEVICE-STREAM] reader connection closed');
+    });
+    res.on('error', (err) => {
+      clearInterval(pump);
+      receiver.releaseReader(res);
+      console.log(`[DEVICE-STREAM] reader socket error: ${err && err.code ? err.code : err}`);
       try { res.destroy(); } catch (_) { /* already gone */ }
     });
   }
