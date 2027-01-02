@@ -147,7 +147,7 @@ export default function AdminExports() {
         <div>
           <h1><span className="word k">Exports</span></h1>
           <p className="page-subtitle">
-            Download the school&apos;s data and check whether the absence emails are really sending.
+            Download the school&apos;s data and check whether emails are really sending.
           </p>
         </div>
       </div>

@@ -112,9 +112,9 @@ export default function AdminConsents() {
   const [search, setSearch] = useState('');
   const [yearFilter, setYearFilter] = useState('');
   const [classFilter, setClassFilter] = useState('');
-  // Show or hide each card. All three shown by default; a hidden card's
-  // button looks unpressed.
-  const [showCards, setShowCards] = useState({ yes: true, no: true, pending: true });
+  // Which answer card the chips narrow the page to. null means no chip is
+  // selected and all three cards show; a chip key shows only that card.
+  const [activeCard, setActiveCard] = useState(null);
 
   const lists = splitLists(consents);
 
@@ -153,13 +153,15 @@ export default function AdminConsents() {
     setSearch('');
     setYearFilter('');
     setClassFilter('');
-    // Clear filters brings every card back: the chips are show or hide
-    // toggles, so a hidden card would otherwise stay hidden.
-    setShowCards({ yes: true, no: true, pending: true });
+    // Clear filters brings every card back: a pressed chip would otherwise
+    // keep the other two cards out of view.
+    setActiveCard(null);
   }
 
+  // Pressing a chip narrows the page to that card; pressing the same chip
+  // again releases it and all three cards show.
   function toggleCard(key) {
-    setShowCards((prev) => ({ ...prev, [key]: !prev[key] }));
+    setActiveCard((prev) => (prev === key ? null : key));
   }
 
   // Search matches case-insensitively on the pupil's name, the parent's name
@@ -289,8 +291,8 @@ export default function AdminConsents() {
                   <button
                     key={card.key}
                     type="button"
-                    className={`btn ${showCards[card.key] ? 'btn-primary' : 'btn-outline'}`}
-                    aria-pressed={showCards[card.key]}
+                    className={`btn ${activeCard === card.key ? 'btn-primary' : 'btn-outline'}`}
+                    aria-pressed={activeCard === card.key}
                     onClick={() => toggleCard(card.key)}
                   >
                     {card.label}
@@ -313,7 +315,7 @@ export default function AdminConsents() {
             </div>
           </div>
 
-          {showCards.yes && (
+          {(activeCard === null || activeCard === 'yes') && (
             <div className="adminconsents-card">
               <h2 className="adminconsents-card-title">
                 Said yes ({countLabel(yesRows, lists.granted)})
@@ -347,7 +349,7 @@ export default function AdminConsents() {
             </div>
           )}
 
-          {showCards.no && (
+          {(activeCard === null || activeCard === 'no') && (
             <div className="adminconsents-card">
               <h2 className="adminconsents-card-title">
                 Said no ({countLabel(noFiltered, noRows)})
@@ -381,7 +383,7 @@ export default function AdminConsents() {
             </div>
           )}
 
-          {showCards.pending && (
+          {(activeCard === null || activeCard === 'pending') && (
             <div className="adminconsents-card">
               <h2 className="adminconsents-card-title">
                 Not answered ({countLabel(pendingRows, lists.pending)})

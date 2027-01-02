@@ -40,7 +40,7 @@ export default function Students() {
   const [filterYear, setFilterYear] = useState(selectedYear ? String(selectedYear) : 'all');
   const [showModal, setShowModal] = useState(false);
   const [viewMode, setViewMode] = useState('grid');
-  const [selectedStudent, setSelectedStudent] = useState(null);
+  const [selectedStudentId, setSelectedStudentId] = useState(null);
 
   // Pagination (D5: grid and table views share one page index and size)
   const [page, setPage] = useState(1);
@@ -358,6 +358,11 @@ export default function Students() {
       parentLinks: parents,
     };
   }), [dbStudents, isEnrolled, parentsByStudent, ratesByStudent, photoLinksByStudent]);
+
+  // Quick-view modal: keep only the pupil's id, so the modal reads the current
+  // mapped row each render and shows the attendance figures as soon as their
+  // fetch lands, and closes by itself if the pupil leaves the list.
+  const selectedStudent = selectedStudentId ? students.find(s => s.id === selectedStudentId) || null : null;
 
   const filtered = students.filter(s => {
     const matchYear = filterYear === 'all' || s.year === Number(filterYear);
@@ -989,7 +994,7 @@ export default function Students() {
                 </div>
                 <p className="student-parent">Parent: {s.parent || '—'}</p>
                 <div className="student-actions">
-                  <button className="btn btn-outline btn-sm-grid" onClick={() => setSelectedStudent(s)}><Eye size={14} /> View</button>
+                  <button className="btn btn-outline btn-sm-grid" onClick={() => setSelectedStudentId(s.id)}><Eye size={14} /> View</button>
                   {isAdmin && (
                     <>
                       <button className="btn btn-warm btn-sm-grid" onClick={() => handleOpenEdit(s)}><Edit3 size={14} /> Edit</button>
@@ -1053,7 +1058,7 @@ export default function Students() {
                     </td>
                     <td className="col-actions">
                       <div className="table-actions">
-                        <button className="btn btn-secondary btn-sm-table" onClick={() => setSelectedStudent(s)}>View</button>
+                        <button className="btn btn-secondary btn-sm-table" onClick={() => setSelectedStudentId(s.id)}>View</button>
                         {isAdmin && (
                           <>
                             <button className="btn btn-outline btn-sm-table" onClick={() => handleOpenEdit(s)}>Edit</button>
@@ -1075,10 +1080,10 @@ export default function Students() {
 
       {/* STUDENT DETAIL MODAL */}
       {selectedStudent && (
-        <div className="modal-overlay" onClick={() => setSelectedStudent(null)}>
+        <div className="modal-overlay" onClick={() => setSelectedStudentId(null)}>
           <div className="modal student-detail-modal" onClick={e => e.stopPropagation()}>
             <div className="modal-close">
-              <button className="modal-close-btn" onClick={() => setSelectedStudent(null)}><X size={20} /></button>
+              <button className="modal-close-btn" onClick={() => setSelectedStudentId(null)}><X size={20} /></button>
             </div>
             <div className="detail-top">
               {selectedStudent.photoSrc ? (
