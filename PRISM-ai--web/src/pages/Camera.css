@@ -343,6 +343,11 @@
 .live-cam-camera-save {
   align-self: flex-start;
 }
+/* The list button sits under Save in the same picker column, sized to its text. */
+.live-cam-camera-list {
+  align-self: flex-start;
+  max-width: 100%;
+}
 .live-cam-camera-msg {
   margin-top: 14px;
   padding: 12px 14px;

@@ -4,7 +4,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { aiUrl, STREAM_URL } from '../lib/api';
 import './Camera.css';
 import { cameraStreamReducer, initialStreamState, STREAM_STARTUP_TIMEOUT_MS, STREAM_RETRY_DELAY_MS } from './cameraStreamState';
-import { buildCameraPickerOptions, BROWSER_CAMERA_VALUE, CURRENT_CAMERA_VALUE } from './cameraPickerOptions';
+import { buildCameraPickerOptions, isDevicePick, pickToSavedValue, pickedDeviceId, CURRENT_CAMERA_VALUE, BROWSER_CAMERA_VALUE } from './cameraPickerOptions';
+import { cameraErrorText } from './browserCameraErrors';
 import DeviceCamera from '../components/DeviceCamera';
 import LiveStream from '../components/LiveStream';
 
@@ -13,9 +14,10 @@ import LiveStream from '../components/LiveStream';
 // port 5174; Vite proxies /stream → :5174 and the LiveStream component draws
 // the annotated feed itself onto a canvas (the browser's <img> delayed the
 // stream by about half a second and leaked one stream socket per mount).
-// Browser-side getUserMedia runs only when the picked camera is 'browser'
-// (this device's camera): DeviceCamera below reads it and posts the pictures
-// to Express, and Python consumes that feed like any other stream address.
+// Browser-side getUserMedia runs only when the picked camera is one of this
+// device's own cameras (a device:<index> pick or the 'browser' option):
+// DeviceCamera below opens the picked device, posts the pictures to Express,
+// and Python consumes that feed like any other stream address.
 
 // After a Start click the page polls /api/ai/process every 500 ms for up to
 // 15 s (opening the camera takes seconds), then falls back to the normal
@@ -83,13 +85,18 @@ export default function Camera() {
   const [cameraBusy, setCameraBusy] = useState(false);
   const [cameraMsg, setCameraMsg] = useState('');
   const [cameraErr, setCameraErr] = useState('');
-  // True when the picked camera is this device's camera: the back end says the
-  // current camera is it, or the teacher picked the 'browser' option in the
-  // select. DeviceCamera is mounted in the preview frame only while this
-  // holds, and the Start handler opens the device camera before the server
-  // start.
-  const browserCamPicked = cameraInfo?.current === "This device's camera"
-    || cameraPick === BROWSER_CAMERA_VALUE;
+  // The browser's video inputs in enumerateDevices order: each entry carries
+  // only the opaque deviceId (a neutral numbered label is built from its
+  // position, so no brand name can reach the screen). Before the browser's
+  // camera permission is granted the list stays empty or holds one entry with
+  // an empty deviceId, which is what makes the list button below appear.
+  const [deviceCams, setDeviceCams] = useState([]);
+  const [cameraListing, setCameraListing] = useState(false);
+  // True when the picked camera is one of this device's own cameras: the
+  // teacher picked a device:<index> option or the 'browser' option. DeviceCamera
+  // is mounted in the preview frame only while this holds, and the Start
+  // handler opens the picked device before the server start.
+  const browserCamPicked = isDevicePick(cameraPick) || cameraPick === BROWSER_CAMERA_VALUE;
 
   // --- AI status + detections polling --------------------------------------
   // GET /api/health stays public, but /api/attendance and /api/ai/process are
@@ -156,6 +163,55 @@ export default function Camera() {
     }
   }, [authHeaders]);
 
+  // Enumerate the browser's video inputs (never opens a camera). Run on mount
+  // and on 'devicechange' so a plugged-in webcam shows up without a reload.
+  const refreshDeviceCams = useCallback(async () => {
+    try {
+      const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+      if (!md?.enumerateDevices) {
+        setDeviceCams([]);
+        return;
+      }
+      const list = await md.enumerateDevices();
+      const vids = (Array.isArray(list) ? list : [])
+        .filter((d) => d.kind === 'videoinput')
+        .map((d) => ({ deviceId: d.deviceId || '' }));
+      setDeviceCams(vids);
+    } catch {
+      setDeviceCams([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshDeviceCams();
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md?.addEventListener) return undefined;
+    const onChange = () => { refreshDeviceCams(); };
+    md.addEventListener('devicechange', onChange);
+    return () => md.removeEventListener('devicechange', onChange);
+  }, [refreshDeviceCams]);
+
+  // Ask the browser's permission once so the full camera list appears: the
+  // stream is stopped at once and no frame loop starts; the list is then
+  // re-read with the real device ids.
+  const listDeviceCameras = useCallback(async () => {
+    setCameraErr('');
+    setCameraListing(true);
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraErr(cameraErrorText(new Error('camera unsupported')));
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      stream.getTracks().forEach((t) => t.stop());
+      await refreshDeviceCams();
+    } catch (e) {
+      setCameraErr(cameraErrorText(e));
+    } finally {
+      setCameraListing(false);
+    }
+  }, [refreshDeviceCams]);
+
   useEffect(() => {
     fetchAi();
     fetchDetections();
@@ -184,16 +240,16 @@ export default function Camera() {
   // or a typed stream address across the 10 s polls (the page's own auto-sync
   // does not count as a touch, and a successful Save clears the touch so the
   // picker follows the saved camera again). buildCameraPickerOptions
-  // chooses the listed camera's number, or the extra "Current camera" option
-  // when the line holds a stream address, so the select's value always
-  // matches a real option. Before, a stream address left cameraPick at ''
+  // chooses the listed laptop camera's number, one of this device's video
+  // inputs, or the extra "Current camera" option when the line holds a
+  // stream address, so the select's value always matches a real option. Before, a stream address left cameraPick at ''
   // and the browser fell back to showing the first listed camera as
   // selected while the card showed the stream address (defect of 00:35 on
   // 2026-12-22).
   useEffect(() => {
     if (!cameraInfo || cameraTouchedRef.current) return;
-    setCameraPick(buildCameraPickerOptions(cameraInfo).selected);
-  }, [cameraInfo, cameraPick]);
+    setCameraPick(buildCameraPickerOptions(cameraInfo, deviceCams).selected);
+  }, [cameraInfo, cameraPick, deviceCams]);
 
   // Page unmount is a Stop path for this device's camera: stop() runs through
   // the imperative handle captured while DeviceCamera is mounted, because
@@ -254,6 +310,34 @@ export default function Camera() {
   };
 
   // --- Start / Stop AI handlers --------------------------------------------
+  // PUT /api/camera: save one camera value and refresh the card's read on
+  // success. Returns { ok, body, error } so callers can show the same copy.
+  const putCameraValue = useCallback(async (value) => {
+    const token = session?.access_token;
+    if (!token) {
+      return { ok: false, body: null, error: 'You must be signed in as a teacher to change the camera.' };
+    }
+    try {
+      const r = await fetch(aiUrl('/api/camera'), {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ value }),
+      });
+      let body = null;
+      try { body = await r.json(); } catch { /* non-JSON */ }
+      if (r.ok && body?.current) {
+        await fetchCamera();
+        return { ok: true, body, error: '' };
+      }
+      return { ok: false, body, error: body?.error || `Request failed (${r.status})` };
+    } catch (e) {
+      return { ok: false, body: null, error: e?.message || 'Could not save the camera.' };
+    }
+  }, [session, fetchCamera]);
+
   const callAiAction = useCallback(async (action) => {
     setProcError('');
     const token = session?.access_token;
@@ -286,30 +370,52 @@ export default function Camera() {
 
   const startAi = useCallback(async () => {
     setStartupDeadline(Date.now() + STARTUP_FAST_POLL_WINDOW_MS);
-    // When the picked camera is 'browser', this device's camera is opened in
-    // the browser BEFORE the server start: its start() resolves on the first
+    setCameraErr('');
+    // Pressing Start uses the picked camera without a Save camera click: the
+    // pick is saved first, and only when the server's saved camera differs.
+    // The touched guard is not cleared here, so a picked device stays picked
+    // after the server's current camera changes.
+    const savedValue = pickToSavedValue(cameraPick, cameraCustom);
+    const alreadySaved = savedValue === null
+      || (savedValue === BROWSER_CAMERA_VALUE && cameraInfo?.current === "This device's camera")
+      || (/^\d+$/.test(savedValue) && cameraInfo?.index === Number(savedValue));
+    if (!alreadySaved) {
+      setCameraBusy(true);
+      const saved = await putCameraValue(savedValue);
+      setCameraBusy(false);
+      if (!saved.ok) {
+        setCameraErr(saved.error);
+        setStartupDeadline(0);
+        return;
+      }
+    }
+    // When the picked camera is this device's own camera, it is opened in the
+    // browser BEFORE the server start: its start() resolves on the first
     // accepted frame, so the recognition program finds its stream already
     // fed. A rejection puts the sentence in the same error box the server's
     // refusal uses, and the start call is not made.
     if (browserCamPicked) {
       setProcBusy(true);
       try {
-        await deviceCamRef.current?.start();
+        await deviceCamRef.current?.start(pickedDeviceId(deviceCams, cameraPick));
       } catch (e) {
         setStartupDeadline(0);
         setProcError(e?.message || "This device's camera could not be started.");
         setProcBusy(false);
         return;
       }
+      // The browser's permission is granted now, so the full camera list
+      // becomes visible.
+      await refreshDeviceCams();
     }
     return callAiAction('start');
-  }, [callAiAction, browserCamPicked]);
+  }, [callAiAction, browserCamPicked, cameraPick, cameraCustom, cameraInfo, deviceCams, putCameraValue, refreshDeviceCams]);
   const stopAi = useCallback(() => {
     // A Stop during the 15 s opening window ends the opening state at once:
     // clearing the deadline stops the fast poll and the overlay sentence.
     setStartupDeadline(0);
     // Stop path: the device camera ends with the AI (its handle exists only
-    // while the picked camera is 'browser', so this is a no-op otherwise).
+    // while a device camera is picked, so this is a no-op otherwise).
     deviceCamRef.current?.stop?.();
     return callAiAction('stop');
   }, [callAiAction]);
@@ -334,31 +440,19 @@ export default function Camera() {
     }
     setCameraBusy(true);
     try {
-      const r = await fetch(aiUrl('/api/camera'), {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ value: cameraPick === 'custom' ? cameraCustom : cameraPick }),
-      });
-      let body = null;
-      try { body = await r.json(); } catch { /* non-JSON */ }
-      if (r.ok && body?.current) {
+      const saved = await putCameraValue(pickToSavedValue(cameraPick, cameraCustom));
+      if (saved.ok) {
         // Saved: the picker follows the saved camera again, so clear the
-        // touch before fetchCamera re-syncs the select below.
+        // touch so fetchCamera's read re-syncs the select below.
         cameraTouchedRef.current = false;
-        setCameraMsg(`Camera saved: ${body.current}. Press Start AI.`);
-        await fetchCamera();
+        setCameraMsg(`Camera saved: ${saved.body.current}. Press Start AI.`);
       } else {
-        setCameraErr(body?.error || `Request failed (${r.status})`);
+        setCameraErr(saved.error);
       }
-    } catch (e) {
-      setCameraErr(e?.message || 'Could not save the camera.');
     } finally {
       setCameraBusy(false);
     }
-  }, [session, cameraPick, cameraCustom, fetchCamera]);
+  }, [session, cameraPick, cameraCustom, putCameraValue]);
 
   // --- Helpers -------------------------------------------------------------
   const aiOnline = proc.available === true && proc.running && ai.status === 'online';
@@ -414,6 +508,13 @@ export default function Camera() {
   // linger after the camera program restarts). The attempt count and the
   // retry epoch are mixed in so each retry also remounts.
   const streamKey = `${processKey}-r${currentStream.attempt}-${currentStream.retryEpoch}`;
+
+  // Picker rows (browser video inputs, numbered laptop cameras, the typed
+  // stream address) and whether the device's own list still needs a permission
+  // ask before it is complete.
+  const cameraPicker = buildCameraPickerOptions(cameraInfo, deviceCams);
+  const canEnumerateDeviceCams = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.enumerateDevices;
+  const deviceCamListIncomplete = deviceCams.length === 0 || (deviceCams.length === 1 && !deviceCams[0].deviceId);
 
   // Ask the laptop back end for a fresh pass-key each time the picture is (re)mounted:
   // once per AI start and once per retry, identified by streamKey. Any failure falls
@@ -528,11 +629,12 @@ export default function Camera() {
               </div>
             )}
 
-            {/* This device's camera: mounted while the picked camera is
-                'browser'. Start AI calls its start() through the ref before
-                the server start, and every Stop path (Stop AI, leaving the
-                page) calls stop(). Its status line shows in this frame area;
-                the pictures go to Express, the video element stays hidden. */}
+            {/* This device's camera: mounted while the picked camera is one
+                of this device's own cameras. Start AI saves the pick, calls
+                start() through the ref before the server start, and every
+                Stop path (Stop AI, leaving the page) calls stop(). Its status
+                line shows in this frame area; the pictures go to Express, the
+                video element stays hidden. */}
             {browserCamPicked && <DeviceCamera ref={deviceCamRef} />}
           </div>
 
@@ -564,10 +666,10 @@ export default function Camera() {
                 value={cameraPick}
                 onChange={(e) => { cameraTouchedRef.current = true; setCameraPick(e.target.value); }}
               >
-                {cameraInfo.connected.length === 0 && (
+                {cameraInfo.connected.length === 0 && deviceCams.length === 0 && (
                   <option value="" disabled>No connected camera found; type a stream address instead</option>
                 )}
-                {buildCameraPickerOptions(cameraInfo).options.map((o) => (
+                {cameraPicker.options.map((o) => (
                   <option key={o.value} value={o.value}>{o.label}</option>
                 ))}
               </select>
@@ -589,6 +691,16 @@ export default function Camera() {
                 {cameraBusy ? <Loader2 size={16} className="live-cam-spin" /> : null}
                 {cameraBusy ? 'Saving…' : 'Save camera'}
               </button>
+              {canEnumerateDeviceCams && deviceCamListIncomplete && (
+                <button
+                  type="button"
+                  className="btn btn-outline live-cam-camera-list"
+                  onClick={listDeviceCameras}
+                  disabled={cameraListing || cameraBusy}
+                >
+                  {cameraListing ? 'Looking for cameras…' : "List this device's cameras"}
+                </button>
+              )}
             </div>
           ) : null}
 

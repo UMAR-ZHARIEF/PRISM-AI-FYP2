@@ -38,6 +38,7 @@ const DeviceCamera = forwardRef(function DeviceCamera(_, ref) {
   const sessionIdRef = useRef('');
   const settleRef = useRef(null); // settles start() at the first accepted frame
   const pendingStartRef = useRef(null);
+  const targetDeviceIdRef = useRef('');
   const latestRef = useRef({});
   // The status line stays empty until a start begins: doStart sets
   // WAITING_TEXT, stop() clears it back to empty.
@@ -209,9 +210,13 @@ const DeviceCamera = forwardRef(function DeviceCamera(_, ref) {
       }
       let stream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: FRAME_WIDTH_IDEAL }, height: { ideal: FRAME_HEIGHT_IDEAL } },
-        });
+        // The teacher's picked camera, when one was named; otherwise the
+        // browser's own default camera.
+        const chosenDeviceId = targetDeviceIdRef.current;
+        const video = chosenDeviceId
+          ? { deviceId: { exact: chosenDeviceId }, width: { ideal: FRAME_WIDTH_IDEAL }, height: { ideal: FRAME_HEIGHT_IDEAL } }
+          : { width: { ideal: FRAME_WIDTH_IDEAL }, height: { ideal: FRAME_HEIGHT_IDEAL } };
+        stream = await navigator.mediaDevices.getUserMedia({ video });
       } catch (err) {
         // Any camera failure rejects start() with the copy keyed by the
         // error name (plain HTTP and the fallback included).
@@ -242,7 +247,8 @@ const DeviceCamera = forwardRef(function DeviceCamera(_, ref) {
     }
   };
 
-  const start = () => {
+  const start = (deviceId) => {
+    targetDeviceIdRef.current = typeof deviceId === 'string' ? deviceId : '';
     if (runningRef.current) return Promise.resolve();
     if (pendingStartRef.current) return pendingStartRef.current;
     const pending = doStart().finally(() => {
