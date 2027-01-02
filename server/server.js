@@ -1454,8 +1454,12 @@ app.get('/api/health', (req, res) => {
     // The standby truth for the dashboard badge: true only while a ready
     // standby camera program really exists (standbyState.standby).
     aiStandby: standbyState.standby,
-    lastUpdate: liveData.lastUpdate,
-    studentsTracked: liveData.attendanceToday.length,
+    // Live values only while the AI link is up: after Stop AI the in-memory
+    // list stays (GET /api/attendance serves it as "N detections today"), so
+    // the health card would otherwise keep showing a stale detection time and
+    // a live tracked count while the AI is offline.
+    lastUpdate: liveData.aiStatus === 'online' ? liveData.lastUpdate : null,
+    studentsTracked: liveData.aiStatus === 'online' ? liveData.attendanceToday.length : 0,
     uptimeSeconds: Math.floor(process.uptime()),
     supabaseEnabled: Boolean(supabase),
   });
@@ -1885,9 +1889,11 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
   try {
     // class_section_id rides along in the join so teacher rows can be
     // filtered in JS (avoids PostgREST alias-vs-filter ambiguity).
+    // year_num rides along on the class section so the redesigned page
+    // can label classes "Year 3 Bestari" and filter by year.
     const { data, error } = await supabase
       .from('engagement_summaries')
-      .select('student_id, attentive_pct, disengaged_pct, no_face_pct, at_risk, dominant_emotion, student:students(full_name, class_section_id, class_section:class_sections(name))')
+      .select('student_id, attentive_pct, disengaged_pct, no_face_pct, at_risk, dominant_emotion, student:students(full_name, class_section_id, class_section:class_sections(name, year_num))')
       .eq('date', day);
     if (error) {
       console.error('[engagement] summary query failed:', error.message);
@@ -1914,6 +1920,8 @@ app.get('/api/engagement/summary', requireStaff, async (req, res) => {
       student_id: row.student_id,
       student_name: row.student?.full_name || null,
       class_name: row.student?.class_section?.name || null,
+      class_section_id: row.student?.class_section_id ?? null,
+      year_num: row.student?.class_section?.year_num ?? null,
       // Response boundary only: DB stores the *_pct columns as 0-1
       // fractions, but the UI renders these keys as 0-100 percentages.
       attentive_pct: Math.round((Number(row.attentive_pct) || 0) * 100),
@@ -2021,7 +2029,7 @@ app.get('/api/engagement/risk', requireStaff, async (req, res) => {
 
     const { data: rows, error } = await selectAllRows(() => supabase
       .from('engagement_risk_scores')
-      .select('student_id, risk_score, risk_band, rolling_disengaged, recent_disengaged, trend_slope, student:students(full_name, class_section_id, class_section:class_sections(name))')
+      .select('student_id, risk_score, risk_band, rolling_disengaged, recent_disengaged, trend_slope, student:students(full_name, class_section_id, class_section:class_sections(name, year_num))')
       .eq('date', day)
       .order('id'));
     if (error) {
@@ -2056,6 +2064,8 @@ app.get('/api/engagement/risk', requireStaff, async (req, res) => {
       student_id: row.student_id,
       student_name: row.student?.full_name || null,
       class_name: row.student?.class_section?.name || null,
+      class_section_id: row.student?.class_section_id ?? null,
+      year_num: row.student?.class_section?.year_num ?? null,
       risk_score: row.risk_score, // null while history is under 3 days
       risk_band: row.risk_band,
       // Response boundary: the DB stores 0-1 fractions and a
@@ -2169,6 +2179,433 @@ app.get('/api/engagement/trends', requireStaff, async (req, res) => {
     });
   } catch (e) {
     console.error('[trends] endpoint threw:', e);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ── Engagement analytics (redesign) ────────────────────────────────────────
+// Five read-only routes for the redesigned Engagement page (plan item 1).
+// Staff-only, same scoping rule as the summary and risk routes above: the
+// service key bypasses RLS, so a teacher's rows are narrowed by hand to
+// teacher_class_ids (homeroom UNION taught years). The heavy sums live in
+// the six SQL helpers of migration 0030 (engagement_* / attendance_*), one
+// RPC per concern, so no answer is ever assembled from a 1000-row-capped
+// page fetch (plan section 5, fact 12).
+//
+// Shared validation (plan section 9): date must be a real YYYY-MM-DD;
+// year a whole number 1..6 or absent; days clamped to 1..90 (default 14);
+// minutes one of 5, 10, 15, 30 (default 5); window 'day' or '14d'
+// (default 'day'). Anything else is a 400.
+
+// Resolve the class sections the caller may see for engagement analytics,
+// optionally narrowed to one year group. Returns null for "no
+// restriction" (staff caller without a year filter), otherwise an array
+// of class section ids. An EMPTY array is a real answer, not a
+// restriction lift: a teacher with no sections, or a year with no
+// sections, sees empty results (never the whole school).
+async function resolveEngagementScope(actor, year) {
+  if (actor.role === 'teacher') {
+    const { data: classIds, error } = await supabase
+      .rpc('teacher_class_ids', { uid: actor.id });
+    if (error) {
+      console.error('[engagement-analytics] teacher_class_ids failed:', error.message);
+      throw new Error('Failed to resolve teacher classes');
+    }
+    const ids = (Array.isArray(classIds) ? classIds : []).filter(Boolean);
+    if (ids.length === 0 || year === null) return ids;
+    // Narrow the teacher's own sections to the requested year: the year
+    // rule is read from class_sections once, in one place.
+    const { data: rows, error: yearErr } = await supabase
+      .from('class_sections')
+      .select('id')
+      .in('id', ids)
+      .eq('year_num', year);
+    if (yearErr) {
+      console.error('[engagement-analytics] teacher year lookup failed:', yearErr.message);
+      throw new Error('Failed to resolve teacher classes');
+    }
+    return (rows || []).map((r) => r.id);
+  }
+  // Admin (any non-teacher staff role): no restriction without a year,
+  // otherwise every section of that year.
+  if (year === null) return null;
+  const { data: rows, error } = await supabase
+    .from('class_sections')
+    .select('id')
+    .eq('year_num', year);
+  if (error) {
+    console.error('[engagement-analytics] class_sections lookup failed:', error.message);
+    throw new Error('Failed to resolve class sections');
+  }
+  return (rows || []).map((r) => r.id);
+}
+
+// Shared query validation for the five routes. fields lists which query
+// parameters the route accepts; returns a parsed object, or null after
+// sending the 400.
+function parseEngagementAnalyticsQuery(req, res, fields) {
+  const out = {};
+  if (fields.includes('date')) {
+    const dateStr = isValidDateStr(req.query.date) ? req.query.date : null;
+    if (req.query.date && !dateStr) {
+      res.status(400).json({ error: 'date must be a real date in YYYY-MM-DD form' });
+      return null;
+    }
+    out.date = dateStr || localDateStr(new Date());
+  }
+  if (fields.includes('year')) {
+    if (req.query.year !== undefined) {
+      const n = Number(req.query.year);
+      if (!Number.isInteger(n) || n < 1 || n > 6) {
+        res.status(400).json({ error: 'year must be a whole number from 1 to 6' });
+        return null;
+      }
+      out.year = n;
+    } else {
+      out.year = null;
+    }
+  }
+  if (fields.includes('days')) {
+    if (req.query.days !== undefined) {
+      if (!/^\d+$/.test(String(req.query.days))) {
+        res.status(400).json({ error: 'days must be a whole number (clamped to 1..90)' });
+        return null;
+      }
+      out.days = Math.min(90, Math.max(1, parseInt(req.query.days, 10)));
+    } else {
+      out.days = 14;
+    }
+  }
+  if (fields.includes('minutes')) {
+    if (req.query.minutes !== undefined) {
+      if (!['5', '10', '15', '30'].includes(String(req.query.minutes))) {
+        res.status(400).json({ error: 'minutes must be one of 5, 10, 15, 30' });
+        return null;
+      }
+      out.minutes = parseInt(req.query.minutes, 10);
+    } else {
+      out.minutes = 5;
+    }
+  }
+  if (fields.includes('window')) {
+    if (req.query.window !== undefined) {
+      if (req.query.window !== 'day' && req.query.window !== '14d') {
+        res.status(400).json({ error: "window must be 'day' or '14d'" });
+        return null;
+      }
+      out.window = req.query.window;
+    } else {
+      out.window = 'day';
+    }
+  }
+  return out;
+}
+
+// First day of an n-day window ending on dayStr, as YYYY-MM-DD (LOCAL
+// calendar math, same as the date helpers above).
+function engagementWindowStart(dayStr, days) {
+  const start = new Date(`${dayStr}T00:00:00`);
+  start.setDate(start.getDate() - (days - 1));
+  return localDateStr(start);
+}
+
+// The empty result each route returns when the caller's scope is an
+// empty class list (a teacher with no sections, or an empty year).
+// Shapes differ per route, hence the parameter.
+function emptyEngagementAnalytics(shape) {
+  if (shape === 'daily') return { days: [] };
+  if (shape === 'classes') return { classes: [] };
+  if (shape === 'intraday') return { buckets: [], students: [] };
+  if (shape === 'emotions') {
+    return { emotions: [], no_face_readings: 0, total_readings: 0, students: 0 };
+  }
+  return { school_days: 0, days: [], students: [] }; // attendance
+}
+
+// Feelings that count as attentive. Verbatim from the edge AI's own
+// rule (ai-service/edge/face_recognition.py, ATTENTIVE_EMOTIONS), so
+// this route can never disagree with what the camera measured. Every
+// other stored label counts as disengaged (the model's else-branch).
+const ENGAGEMENT_ATTENTIVE_FEELINGS = new Set([
+  'focused', 'happy', 'neutral', 'excited', 'serious', 'thinking',
+]);
+
+// GET /api/engagement/daily?date=&days=&year= : the attentive share per
+// day over an n-day window ending on date. Feeds the 14-day line and
+// the small home-page line. A day without summaries gets no row (the
+// chart draws a gap, never a zero).
+app.get('/api/engagement/daily', requireStaff, async (req, res) => {
+  if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+  const q = parseEngagementAnalyticsQuery(req, res, ['date', 'days', 'year']);
+  if (!q) return;
+  try {
+    const scope = await resolveEngagementScope(req.actor, q.year);
+    if (scope !== null && scope.length === 0) return res.json(emptyEngagementAnalytics('daily'));
+    const { data, error } = await supabase.rpc('engagement_summary_rollup', {
+      p_from: engagementWindowStart(q.date, q.days),
+      p_to: q.date,
+      p_class_ids: scope,
+      p_group_by: 'date',
+    });
+    if (error) {
+      console.error('[engagement-analytics] daily rollup failed:', error.message);
+      return res.status(500).json({ error: 'Failed to load daily engagement' });
+    }
+    const days = (data || [])
+      .map((r) => ({
+        date: r.grp_date,
+        students: r.students,
+        attentive_pct: Math.round(Number(r.attentive_pct) || 0),
+        disengaged_pct: Math.round(Number(r.disengaged_pct) || 0),
+        no_face_pct: Math.round(Number(r.no_face_pct) || 0),
+      }))
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+    return res.json({ days });
+  } catch (e) {
+    console.error('[engagement-analytics] daily threw:', e.message);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/engagement/classes?date=&window=&year= : one row per class
+// with data, the attentive share for the day (window=day) or averaged
+// over the 14 days ending on date (window=14d), longest first.
+app.get('/api/engagement/classes', requireStaff, async (req, res) => {
+  if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+  const q = parseEngagementAnalyticsQuery(req, res, ['date', 'window', 'year']);
+  if (!q) return;
+  try {
+    const scope = await resolveEngagementScope(req.actor, q.year);
+    if (scope !== null && scope.length === 0) return res.json(emptyEngagementAnalytics('classes'));
+    const { data, error } = await supabase.rpc('engagement_summary_rollup', {
+      p_from: q.window === '14d' ? engagementWindowStart(q.date, 14) : q.date,
+      p_to: q.date,
+      p_class_ids: scope,
+      p_group_by: 'class',
+    });
+    if (error) {
+      console.error('[engagement-analytics] class rollup failed:', error.message);
+      return res.status(500).json({ error: 'Failed to load class engagement' });
+    }
+    const classes = (data || [])
+      .map((r) => ({
+        class_section_id: r.class_section_id,
+        year_num: r.year_num,
+        name: r.class_name,
+        students: r.students,
+        attentive_pct: Math.round(Number(r.attentive_pct) || 0),
+        disengaged_pct: Math.round(Number(r.disengaged_pct) || 0),
+        no_face_pct: Math.round(Number(r.no_face_pct) || 0),
+      }))
+      .sort((a, b) => b.attentive_pct - a.attentive_pct);
+    return res.json({ classes });
+  } catch (e) {
+    console.error('[engagement-analytics] classes threw:', e.message);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/engagement/intraday?date=&minutes=&year= : the day timeline.
+// Reading counts per step of the day (steps cut in local time by the
+// helper), plus the per-student readings list for the day. Steps are
+// returned only where the camera saw somebody: gaps stay blank.
+app.get('/api/engagement/intraday', requireStaff, async (req, res) => {
+  if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+  const q = parseEngagementAnalyticsQuery(req, res, ['date', 'minutes', 'year']);
+  if (!q) return;
+  try {
+    const scope = await resolveEngagementScope(req.actor, q.year);
+    if (scope !== null && scope.length === 0) return res.json(emptyEngagementAnalytics('intraday'));
+    const [bucketRes, studentRes] = await Promise.all([
+      supabase.rpc('engagement_intraday_buckets', {
+        p_date: q.date, p_minutes: q.minutes, p_class_ids: scope,
+      }),
+      supabase.rpc('engagement_reading_counts', {
+        p_date: q.date, p_class_ids: scope,
+      }),
+    ]);
+    if (bucketRes.error) {
+      console.error('[engagement-analytics] intraday buckets failed:', bucketRes.error.message);
+      return res.status(500).json({ error: 'Failed to load day timeline' });
+    }
+    if (studentRes.error) {
+      console.error('[engagement-analytics] reading counts failed:', studentRes.error.message);
+      return res.status(500).json({ error: 'Failed to load reading counts' });
+    }
+    const pct = (count, total) =>
+      (total > 0 ? Math.round((count / total) * 100) : 0);
+    const buckets = (bucketRes.data || []).map((r) => {
+      const readings = r.readings || 0;
+      return {
+        start: r.start_time,
+        end: r.end_time,
+        students: r.students,
+        readings,
+        attentive_pct: pct(r.attentive, readings),
+        disengaged_pct: pct(r.disengaged, readings),
+        no_face_pct: pct(r.no_face, readings),
+      };
+    });
+    const students = (studentRes.data || []).map((r) => ({
+      student_id: r.student_id,
+      readings: r.readings,
+    }));
+    return res.json({ buckets, students });
+  } catch (e) {
+    console.error('[engagement-analytics] intraday threw:', e.message);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/engagement/emotions?date=&year= : the feeling mix for one
+// day. Feelings come from the raw records (never from the summaries),
+// lowercased by the helper: 'Happy' and 'happy' are one bucket. No_face
+// rows are never a feeling (their label is carried, not measured), and
+// a NULL emotion (looking away) is not one either; both live in the
+// grey slice, which the page derives as total minus the feelings.
+app.get('/api/engagement/emotions', requireStaff, async (req, res) => {
+  if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+  const q = parseEngagementAnalyticsQuery(req, res, ['date', 'year']);
+  if (!q) return;
+  try {
+    const scope = await resolveEngagementScope(req.actor, q.year);
+    if (scope !== null && scope.length === 0) return res.json(emptyEngagementAnalytics('emotions'));
+    const [emotionRes, studentRes] = await Promise.all([
+      supabase.rpc('engagement_emotion_counts', {
+        p_date: q.date, p_class_ids: scope,
+      }),
+      supabase.rpc('engagement_reading_counts', {
+        p_date: q.date, p_class_ids: scope,
+      }),
+    ]);
+    if (emotionRes.error) {
+      console.error('[engagement-analytics] emotion counts failed:', emotionRes.error.message);
+      return res.status(500).json({ error: 'Failed to load feeling mix' });
+    }
+    if (studentRes.error) {
+      console.error('[engagement-analytics] reading counts failed:', studentRes.error.message);
+      return res.status(500).json({ error: 'Failed to load reading counts' });
+    }
+    const perFeeling = new Map();
+    let noFaceReadings = 0;
+    let totalReadings = 0;
+    for (const r of emotionRes.data || []) {
+      const n = Number(r.readings) || 0;
+      totalReadings += n;
+      if (r.state === 'no_face') {
+        noFaceReadings += n;
+        continue; // carried label, never a measured feeling
+      }
+      if (!r.feeling) continue; // emotion NULL: looking away, grey slice
+      perFeeling.set(r.feeling, (perFeeling.get(r.feeling) || 0) + n);
+    }
+    const emotions = [...perFeeling.entries()]
+      .map(([feeling, readings]) => ({
+        feeling,
+        group: ENGAGEMENT_ATTENTIVE_FEELINGS.has(feeling) ? 'attentive' : 'disengaged',
+        readings,
+      }))
+      .sort((a, b) => b.readings - a.readings);
+    // students: everyone with at least one reading that day (the helper
+    // returns one row per student with readings).
+    return res.json({
+      emotions,
+      no_face_readings: noFaceReadings,
+      total_readings: totalReadings,
+      students: (studentRes.data || []).length,
+    });
+  } catch (e) {
+    console.error('[engagement-analytics] emotions threw:', e.message);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// GET /api/engagement/attendance?date=&days=&year= : attendance set
+// against attention for the same group over one window. School days are
+// days with at least one attendance record in scope; a student who was
+// not marked counts as absent. The two sides share one scope, so the
+// attendance line and the attentive line cover the same students.
+app.get('/api/engagement/attendance', requireStaff, async (req, res) => {
+  if (!supabase) return res.status(503).json({ error: 'Supabase not configured' });
+  const q = parseEngagementAnalyticsQuery(req, res, ['date', 'days', 'year']);
+  if (!q) return;
+  try {
+    const scope = await resolveEngagementScope(req.actor, q.year);
+    if (scope !== null && scope.length === 0) return res.json(emptyEngagementAnalytics('attendance'));
+
+    // Feature E: the class picker narrows the whole card to one class. The
+    // class must exist, and a class outside the caller's scope answers the
+    // empty shape (never another class's data). scope stays null for "all".
+    const wantedClass = typeof req.query.class_section_id === 'string'
+      ? req.query.class_section_id.trim()
+      : '';
+    let viewScope = scope;
+    if (wantedClass) {
+      const exists = await classSectionExists(wantedClass);
+      if (exists === null) return res.status(500).json({ error: 'Failed to load attendance' });
+      if (exists === false) return res.status(400).json({ error: 'That class does not exist.' });
+      if (scope !== null && !scope.includes(wantedClass)) {
+        return res.json(emptyEngagementAnalytics('attendance'));
+      }
+      viewScope = [wantedClass];
+    }
+    const from = engagementWindowStart(q.date, q.days);
+    const [attendRes, dayRes, studentRes] = await Promise.all([
+      supabase.rpc('attendance_daily_rollup', {
+        p_from: from, p_to: q.date, p_class_ids: viewScope,
+      }),
+      supabase.rpc('engagement_summary_rollup', {
+        p_from: from, p_to: q.date, p_class_ids: viewScope, p_group_by: 'date',
+      }),
+      supabase.rpc('engagement_attendance_window', {
+        p_from: from, p_to: q.date, p_class_ids: viewScope,
+      }),
+    ]);
+    if (attendRes.error) {
+      console.error('[engagement-analytics] attendance rollup failed:', attendRes.error.message);
+      return res.status(500).json({ error: 'Failed to load attendance' });
+    }
+    if (dayRes.error) {
+      console.error('[engagement-analytics] daily rollup failed:', dayRes.error.message);
+      return res.status(500).json({ error: 'Failed to load daily engagement' });
+    }
+    if (studentRes.error) {
+      console.error('[engagement-analytics] attendance window failed:', studentRes.error.message);
+      return res.status(500).json({ error: 'Failed to load student window' });
+    }
+    const schoolDays = (attendRes.data || []).length;
+    const engByDate = new Map((dayRes.data || []).map((r) => [r.grp_date, r]));
+    const days = (attendRes.data || [])
+      .map((r) => {
+        const enrolled = r.enrolled || 0;
+        const marked = (r.present || 0) + (r.late || 0);
+        const eng = engByDate.get(r.grp_date);
+        return {
+          date: r.grp_date,
+          students: enrolled,
+          attendance_pct: enrolled > 0 ? Math.round((marked / enrolled) * 100) : null,
+          attentive_pct: eng ? Math.round(Number(eng.attentive_pct) || 0) : null,
+        };
+      })
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+    const students = (studentRes.data || []).map((r) => ({
+      student_id: r.student_id,
+      student_name: r.student_name,
+      year_num: r.year_num,
+      class_name: r.class_name,
+      // A student's attendance rate: (present + late) divided by the
+      // school days of the window. No school days at all: no number.
+      attendance_pct: schoolDays > 0
+        ? Math.round((((r.present || 0) + (r.late || 0)) / schoolDays) * 100)
+        : null,
+      attentive_pct: (r.attentive_pct === null || r.attentive_pct === undefined)
+        ? null
+        : Math.round(Number(r.attentive_pct)),
+      days_with_data: r.days_with_engagement || 0,
+    }));
+    return res.json({ school_days: schoolDays, days, students });
+  } catch (e) {
+    console.error('[engagement-analytics] attendance threw:', e.message);
     return res.status(500).json({ error: 'Server error' });
   }
 });
@@ -2891,6 +3328,156 @@ app.delete('/api/admin/holidays/:id', requireAdmin, async (req, res) => {
     logAudit(req.actor.id, 'holiday.remove', data[0].id, { holiday_date: data[0].holiday_date });
   } catch (e) {
     console.error('[admin/holidays] unexpected error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ── School events / announcements (migration 0032, feature J) ─────────────
+// The School Calendar page maintains the announcements list. Staff read the
+// events straight through RLS in the browser; admin writes run here so the
+// class check and the audit trail stay server-side. An event with a
+// class_section_id is aimed at that one class; a null one is school-wide.
+
+// True when classSectionId is a uuid of an existing class_sections row,
+// false when it is not, null when the lookup itself failed. Shared by the
+// announcement write routes.
+async function classSectionExists(classSectionId) {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!UUID_RE.test(String(classSectionId || ''))) return false;
+  const { data, error } = await supabase
+    .from('class_sections')
+    .select('id')
+    .eq('id', classSectionId)
+    .limit(1);
+  if (error) {
+    console.error('[admin/events] class lookup failed:', error);
+    return null;
+  }
+  return Boolean(data && data.length > 0);
+}
+
+// POST /api/admin/events { title, description, event_date, event_type,
+// class_section_id? }: add one announcement. class_section_id is optional:
+// when present it must be a uuid of an existing class.
+app.post('/api/admin/events', requireAdmin, async (req, res) => {
+  try {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const eventType = typeof req.body?.event_type === 'string' ? req.body.event_type.trim() : '';
+    const eventDate = typeof req.body?.event_date === 'string' ? req.body.event_date.trim() : '';
+    const classSectionId = typeof req.body?.class_section_id === 'string' ? req.body.class_section_id.trim() : '';
+    if (title.length < 1 || title.length > 120) {
+      return res.status(400).json({ error: 'Title must be 1 to 120 characters' });
+    }
+    if (!isValidDateStr(eventDate)) {
+      return res.status(400).json({ error: 'date must be a real date in YYYY-MM-DD form' });
+    }
+    if (description.length > 500) {
+      return res.status(400).json({ error: 'Description must be 500 characters or fewer' });
+    }
+    const row = {
+      title,
+      description: description || null,
+      event_date: eventDate,
+      event_type: eventType || null,
+    };
+    if (classSectionId) {
+      const classOk = await classSectionExists(classSectionId);
+      if (classOk === null) return res.status(500).json({ error: 'Server error' });
+      if (!classOk) return res.status(400).json({ error: 'That class does not exist.' });
+      row.class_section_id = classSectionId;
+    }
+    const { data, error } = await supabase
+      .from('school_events')
+      .insert(row)
+      .select('id, title, description, event_date, event_type, class_section_id')
+      .single();
+    if (error) {
+      console.error('[admin/events] insert failed:', error);
+      return res.status(500).json({ error: 'Server error' });
+    }
+    res.status(201).json(data);
+    logAudit(req.actor.id, 'event.add', data.id, {
+      title,
+      event_date: eventDate,
+      class_section_id: row.class_section_id || null,
+    });
+  } catch (e) {
+    console.error('[admin/events] unexpected error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// PUT /api/admin/events/:id { title, description, event_date, event_type,
+// class_section_id? }: edit one announcement. Same rules as the create
+// route: class_section_id optional, an existing class uuid when present.
+app.put('/api/admin/events/:id', requireAdmin, async (req, res) => {
+  try {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const eventType = typeof req.body?.event_type === 'string' ? req.body.event_type.trim() : '';
+    const eventDate = typeof req.body?.event_date === 'string' ? req.body.event_date.trim() : '';
+    const classSectionId = typeof req.body?.class_section_id === 'string' ? req.body.class_section_id.trim() : '';
+    if (title.length < 1 || title.length > 120) {
+      return res.status(400).json({ error: 'Title must be 1 to 120 characters' });
+    }
+    if (!isValidDateStr(eventDate)) {
+      return res.status(400).json({ error: 'date must be a real date in YYYY-MM-DD form' });
+    }
+    if (description.length > 500) {
+      return res.status(400).json({ error: 'Description must be 500 characters or fewer' });
+    }
+    const row = {
+      title,
+      description: description || null,
+      event_date: eventDate,
+      event_type: eventType || null,
+    };
+    if (classSectionId) {
+      const classOk = await classSectionExists(classSectionId);
+      if (classOk === null) return res.status(500).json({ error: 'Server error' });
+      if (!classOk) return res.status(400).json({ error: 'That class does not exist.' });
+      row.class_section_id = classSectionId;
+    }
+    const { data, error } = await supabase
+      .from('school_events')
+      .update(row)
+      .eq('id', req.params.id)
+      .select('id, title, description, event_date, event_type, class_section_id');
+    if (error) {
+      console.error('[admin/events] update failed:', error);
+      return res.status(500).json({ error: 'Server error' });
+    }
+    if (!data || data.length === 0) return res.status(404).json({ error: 'Announcement not found' });
+    res.json(data[0]);
+    logAudit(req.actor.id, 'event.edit', data[0].id, {
+      title,
+      event_date: eventDate,
+      class_section_id: row.class_section_id || null,
+    });
+  } catch (e) {
+    console.error('[admin/events] unexpected error:', e);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// DELETE /api/admin/events/:id: remove one announcement.
+app.delete('/api/admin/events/:id', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('school_events')
+      .delete()
+      .eq('id', req.params.id)
+      .select('id, title');
+    if (error) {
+      console.error('[admin/events] delete failed:', error);
+      return res.status(500).json({ error: 'Server error' });
+    }
+    if (!data || data.length === 0) return res.status(404).json({ error: 'Announcement not found' });
+    res.json({ success: true });
+    logAudit(req.actor.id, 'event.remove', data[0].id, { title: data[0].title });
+  } catch (e) {
+    console.error('[admin/events] unexpected error:', e);
     res.status(500).json({ error: 'Server error' });
   }
 });
@@ -6193,6 +6780,11 @@ app.listen(PORT, () => {
   console.log('    GET  /api/engagement/summary → Day engagement summaries (staff)');
   console.log('    GET  /api/engagement/risk    → Rolling risk scores (staff)');
   console.log('    GET  /api/engagement/trends  → Student risk trends (staff)');
+  console.log('    GET  /api/engagement/daily      → Engagement day line (staff)');
+  console.log('    GET  /api/engagement/classes    → Class comparison (staff)');
+  console.log('    GET  /api/engagement/intraday   → Day timeline buckets (staff)');
+  console.log('    GET  /api/engagement/emotions   → Feeling counts (staff)');
+  console.log('    GET  /api/engagement/attendance → Attendance vs attention (staff)');
   console.log('    POST   /api/admin/users      → Create user  (admin)');
   console.log('    PATCH  /api/admin/users/:id  → Update user  (admin)');
   console.log('    DELETE /api/admin/users/:id  → Delete user  (admin)');

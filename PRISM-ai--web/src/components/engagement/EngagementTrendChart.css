@@ -1,0 +1,26 @@
+/* EngagementTrendChart: the 14-day attentive-share line (plan 7.3).
+   The card wrapper clips sideways growth so the chart can never push the
+   page wide, the same guard the other chart cards use. */
+
+.engagement-trend-chart {
+  overflow-x: clip;
+  min-width: 0;
+}
+
+.engagement-trend-empty {
+  padding: 18px 8px;
+  color: var(--ink-faint);
+  font-size: 0.95rem;
+}
+
+.engagement-trend-error {
+  padding: 18px 8px;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  color: var(--ink-soft);
+}
+
+.engagement-trend-error p {
+  margin: 0;
+}

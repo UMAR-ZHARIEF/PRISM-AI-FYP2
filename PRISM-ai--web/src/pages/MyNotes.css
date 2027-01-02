@@ -1,0 +1,278 @@
+/* MyNotes page: one list of every note the signed-in teacher wrote.
+   Construction Paper Collage: paper cards, rounded corners, small tilts.
+   Every rule is scoped with .mynotes- to stay out of other pages. */
+
+.mynotes-page {
+  padding: 24px 28px 48px;
+}
+
+.mynotes-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.mynotes-header-icon {
+  color: var(--ink);
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: var(--shadow-paper);
+  transform: rotate(2deg);
+}
+
+/* Toolbar: search, class filter, count line on one strip. */
+.mynotes-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+}
+
+.mynotes-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 260px;
+  min-width: 220px;
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  padding: 8px 12px;
+  color: var(--ink-faint);
+}
+
+.mynotes-search:focus-within {
+  border-color: var(--blue-deep);
+  color: var(--ink);
+}
+
+.mynotes-search-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-family: var(--body);
+  font-size: 14px;
+  color: var(--ink);
+  outline: none;
+}
+
+.mynotes-search-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.mynotes-class-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--body);
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.mynotes-class-select {
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-family: var(--body);
+  font-size: 14px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.mynotes-count {
+  margin: 0 0 0 auto;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+/* Note list: one card per note, newest first (order comes from the hook). */
+.mynotes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mynotes-item {
+  padding: 16px 20px;
+}
+
+.mynotes-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.mynotes-item-date {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--ink-faint);
+}
+
+.mynotes-item-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.mynotes-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-family: var(--body);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.mynotes-action:hover {
+  background: var(--paper-deep);
+}
+
+.mynotes-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mynotes-action-danger:hover {
+  background: var(--red);
+  border-color: var(--red-deep);
+  color: var(--paper-light);
+}
+
+/* Pupil line: linked name plus the class chip. */
+.mynotes-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 8px;
+}
+
+.mynotes-pupil-link {
+  font-family: var(--body);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--blue-deep);
+  text-decoration: none;
+  border-bottom: 2px solid var(--blue);
+}
+
+.mynotes-pupil-link:hover {
+  color: var(--blue);
+}
+
+.mynotes-pupil {
+  font-family: var(--body);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.mynotes-class-chip {
+  display: inline-block;
+  background: var(--paper-deep);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.mynotes-item-body {
+  margin: 0;
+  font-family: var(--body);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Inline edit, same interaction as the profile page. */
+.mynotes-item-edit {
+  margin-top: 6px;
+}
+
+.mynotes-textarea {
+  width: 100%;
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: var(--body);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+  resize: vertical;
+}
+
+.mynotes-textarea:focus {
+  outline: none;
+  border-color: var(--blue-deep);
+}
+
+.mynotes-edit-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.mynotes-btn {
+  font-size: 13px;
+  padding: 6px 14px;
+}
+
+/* Empty and error states. */
+.mynotes-empty {
+  padding: 32px 20px;
+  text-align: center;
+}
+
+.mynotes-empty p {
+  margin: 0 0 12px;
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink-soft);
+}
+
+.mynotes-empty .mynotes-retry {
+  margin: 0 auto;
+}
+
+@media (max-width: 640px) {
+  .mynotes-page {
+    padding: 16px 14px 40px;
+  }
+
+  .mynotes-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  /* In a column toolbar the desktop flex-basis of 260px would become the
+     search box height, so drop the basis and keep it a normal single row. */
+  .mynotes-search {
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+
+  .mynotes-count {
+    margin-left: 0;
+  }
+}

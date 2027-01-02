@@ -9,6 +9,7 @@ import useTeacherNotes from '../hooks/useTeacherNotes';
 import useEnrolledFaces from '../hooks/useEnrolledFaces';
 import useStudentEngagementTrend from '../hooks/useStudentEngagementTrend';
 import AttendanceCalendar from '../components/AttendanceCalendar';
+import StudentStory from '../components/teacher/StudentStory';
 import './Engagement.css';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/Toast';
@@ -855,6 +856,16 @@ export default function StudentProfile() {
             </div>
           )}
         </div>
+      </div>
+
+      {/* THE CHILD'S STORY: measurements-only timeline of the last 14 days
+          (attendance badge, attentive and off-camera shares, quoted notes).
+          Staff-only by placement; the component fetches by studentId. */}
+      <div className="sprofile-section reveal reveal-6">
+        <div className="sprofile-section-title">
+          <h2>The last 14 days</h2>
+        </div>
+        <StudentStory studentId={student.id} />
       </div>
 
       {/* TEACHER NOTES */}

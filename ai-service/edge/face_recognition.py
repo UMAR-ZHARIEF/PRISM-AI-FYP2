@@ -1508,9 +1508,6 @@ def draw_hud(frame, fps, face_count, recognized_count, engaged_count,
     """
     h, w = frame.shape[:2]
 
-    # Header bar
-    cv2.rectangle(frame, (0, 0), (w, 100), COLORS["header_bg"], -1)
-
     hud_text = (f"PRISM-AI | FPS: {fps:.1f} | "
                 f"Faces: {face_count} | "
                 f"Recognized: {recognized_count} | "
@@ -1519,9 +1516,18 @@ def draw_hud(frame, fps, face_count, recognized_count, engaged_count,
     # fits w - 20 (10 px margin at each side of the 10 px left inset).
     scale = fit_text_scale(hud_text, cv2.FONT_HERSHEY_SIMPLEX, HUD_SCALE, 2,
                            w - 20)
-    # 45/100 of the bar height at scale 1.0, so the line stays vertically
-    # centred in the 100 px header bar at every scale (70 px at 1.56).
-    cv2.putText(frame, hud_text, (10, int(45 * scale)),
+    # Measure the real ink box of this line (getTextSize alone disagrees with
+    # putText by a few px at big scales): draw once on a scratch, find the ink
+    # rows, then the bar is exactly ink height + 10 px above and below.
+    scratch = np.zeros((300, max(w, 400), 3), np.uint8)
+    cv2.putText(scratch, hud_text, (10, 250),
+                cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 2)
+    ink_rows = np.where((scratch[:, :, 0] == 255).any(axis=1))[0]
+    baseline = 10 - (int(ink_rows[0]) - 250)      # org y so ink top sits at y=10
+    bar_h = (int(ink_rows[-1]) - int(ink_rows[0]) + 1) + 20
+    # Header bar: text height + one even margin above and below, at every size.
+    cv2.rectangle(frame, (0, 0), (w, bar_h - 1), COLORS["header_bg"], -1)
+    cv2.putText(frame, hud_text, (10, baseline),
                 cv2.FONT_HERSHEY_SIMPLEX, scale, COLORS["info"], 2)
     # No key hints here: this frame is JPEG-encoded for the browser stream,
     # where the desktop-only 'q'/'d' keys do nothing. The console banner and

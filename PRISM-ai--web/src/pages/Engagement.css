@@ -340,8 +340,33 @@
   color: var(--ink-faint);
 }
 
+/* === ATTENTION CHARTS LAYOUT (plan section 6) ============= */
+/* Placement only: the headline card and the paired chart grids. Each chart
+   card carries its own overflow guard (EngagementChartCard.css); these
+   rules keep the two columns at min-width 0 so a wide chart can never push
+   the page wide. */
+.eng-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  align-items: start;
+}
+.eng-pair > * {
+  min-width: 0;
+}
+.eng-pair-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.eng-class-picker { align-self: flex-start; }
+.engagement-year-input,
+.engagement-class-input { max-width: 220px; }
+
 /* === RESPONSIVE ============================================ */
 @media (max-width: 1024px) {
   .engagement-top { grid-template-columns: 1fr; }
   .engagement-stats { grid-template-rows: none; grid-template-columns: 1fr; }
+  .eng-pair { grid-template-columns: 1fr; }
 }

@@ -1,0 +1,113 @@
+/* ============================================================
+   STUDENT STORY (TC) · Construction Paper Collage
+   "The last 14 days" timeline on the pupil profile (staff only).
+   Measurements only: attendance badge, attentive and off-camera
+   shares, quoted teacher notes. Never a judgement about the child.
+   Globals (card, tape, badge, --cut-*, --paper-*) live in
+   index.css and are used as-is.
+   ============================================================ */
+
+.student-story-card {
+  position: relative;
+  background: var(--paper-light);
+  padding: 28px 28px 22px;
+  clip-path: var(--cut-2);
+  box-shadow: var(--shadow-paper);
+  transform: rotate(-0.3deg);
+}
+
+.student-story-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  position: relative;
+  z-index: 1;
+}
+
+/* One day line: date on top, then the measured facts, then any notes. */
+.student-story-day {
+  padding: 14px 18px;
+  background: var(--paper);
+  clip-path: var(--cut-2);
+  box-shadow: 0 2px 0 rgba(31, 26, 18, 0.08);
+}
+.student-story-day:nth-child(odd) { transform: rotate(-0.4deg); }
+.student-story-day:nth-child(even) { transform: rotate(0.3deg); clip-path: var(--cut-3); }
+
+.student-story-date {
+  display: block;
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 19px;
+  color: var(--ink);
+  margin-bottom: 8px;
+}
+
+.student-story-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.student-story-badge {
+  flex: none;
+}
+
+.student-story-measure {
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.student-story-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 2px dashed rgba(31, 26, 18, 0.25);
+}
+
+.student-story-note {
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink);
+  margin: 0;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.student-story-note-author {
+  font-family: var(--accent);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* Empty, loading and error states share the quiet one-line style. */
+.student-story-empty {
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 18px;
+  color: var(--ink-faint);
+  text-align: center;
+  padding: 24px 8px;
+  margin: 0;
+  position: relative;
+  z-index: 1;
+}
+
+.student-story-footnote {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin: 14px 0 0;
+  position: relative;
+  z-index: 1;
+}

@@ -2,7 +2,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import {
   LayoutDashboard, Users, FileBarChart, Settings, Bell, Menu, X, LogOut,
-  UserCog, ChevronDown, Video, ClipboardCheck, BarChart3, Activity, School, CalendarDays
+  UserCog, ChevronDown, Video, ClipboardCheck, BarChart3, Activity, School, CalendarDays,
+  Clock, StickyNote, Download
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import useYears from '../hooks/useYears';
@@ -27,6 +28,9 @@ const sidebarSections = [
       { path: '/dashboard/reports', label: 'Reports & Analytics', icon: FileBarChart },
       { path: '/dashboard/engagement', label: 'Engagement', icon: Activity },
       { path: '/dashboard/attendance', label: 'Manual Attendance', icon: ClipboardCheck, teacherOnly: true },
+      { path: '/dashboard/exceptions', label: 'Late and absent', icon: Clock, teacherOnly: true },
+      { path: '/dashboard/notes', label: 'My Notes', icon: StickyNote, teacherOnly: true },
+      { path: '/dashboard/term-export', label: 'Term export', icon: Download, teacherOnly: true },
       { path: '/dashboard/comparison', label: 'Compare Classes', icon: BarChart3, adminOnly: true },
     ]
   },
@@ -142,6 +146,9 @@ export default function DashboardLayout() {
     if (path.includes('class/')) return 'Class Detail';
     if (path.includes('attendance')) return 'Manual Attendance';
     if (path.includes('comparison')) return 'Compare Classes';
+    if (path.includes('exceptions')) return 'Late and absent';
+    if (path.includes('notes')) return 'My Notes';
+    if (path.includes('term-export')) return 'Term export';
     return 'Dashboard';
   };
 

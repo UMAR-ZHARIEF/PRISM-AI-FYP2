@@ -105,7 +105,13 @@
   background: var(--ink);
   border: 3px solid var(--ink);
   clip-path: var(--cut-3);
-  aspect-ratio: 16 / 9;
+  /* 16/9 is the placeholder shape of every state without a drawn picture.
+     While a picture is live the page sets --live-cam-ratio on this frame
+     from the canvas's real width and height (LiveStream reports them on its
+     first drawn frame), so the frame takes the picture's own shape and the
+     contained picture shows no bars: a 4:3 webcam no longer letterboxes
+     inside a 16:9 box. Never force a size or a min-height here. */
+  aspect-ratio: var(--live-cam-ratio, 16 / 9);
   width: 100%;
   overflow: hidden;
 }
@@ -573,7 +579,9 @@
      aspect-ratio and the overlay joins the flow (static, the page's own
      20px phone padding) so the dashed box grows with the icon, the headline,
      the two lines of small print and the Retry button. The live video frame
-     (stream running, canvas only) keeps 16/9 on every width. */
+     (stream running, canvas only) keeps an aspect ratio on every width:
+     16/9 until a picture is drawn, then the picture's own ratio from the
+     --live-cam-ratio variable the page sets from the canvas's real size. */
   .live-cam-video-frame.is-idle,
   .live-cam-video-frame.is-connecting,
   .live-cam-video-frame.is-error {

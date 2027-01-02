@@ -1,0 +1,219 @@
+/* ============================================================
+   TERM EXPORT PAGE (TL) - Construction Paper Collage
+   "One file for the term": preview, filters, one green download.
+   Every rule is scoped under .term-export- .
+   ============================================================ */
+
+.term-export-page {
+  position: relative;
+  padding-bottom: 48px;
+}
+
+/* === HEADER ============================================== */
+.term-export-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 24px;
+  margin-bottom: 36px;
+  padding-bottom: 24px;
+  border-bottom: 3px dashed var(--ink);
+}
+.term-export-header-icon {
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--paper-light);
+  border: 3px solid var(--ink);
+  border-radius: 16px;
+  transform: rotate(3deg);
+  color: var(--ink);
+}
+
+/* === CARDS =============================================== */
+.term-export-card {
+  position: relative;
+  padding: 24px;
+}
+.term-export-eyebrow {
+  display: inline-block;
+  margin-bottom: 16px;
+  color: var(--ink-faint);
+}
+
+.term-export-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 24px;
+  margin-bottom: 24px;
+}
+
+/* === FACTS (what the file will hold) ===================== */
+.term-export-facts {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 14px;
+}
+.term-export-fact {
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.term-export-fact-label {
+  font-family: var(--accent);
+  font-size: 14px;
+  color: var(--ink-faint);
+}
+.term-export-fact-value {
+  font-family: var(--display);
+  font-weight: 900;
+  font-size: 20px;
+  color: var(--ink);
+  overflow-x: clip;
+}
+.term-export-facts .term-export-fact-value {
+  font-size: 32px;
+  line-height: 1;
+}
+
+/* === CLASS CHIPS ========================================= */
+.term-export-classes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.term-export-class-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.term-export-class-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  font-family: var(--accent);
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--ink);
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+}
+.term-export-class-chip.is-homeroom {
+  background: var(--yellow);
+}
+
+/* === FILTERS ============================================= */
+.term-export-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.term-export-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.term-export-label {
+  font-family: var(--accent);
+  font-size: 15px;
+  color: var(--ink-soft, var(--ink));
+}
+.term-export-select,
+.term-export-date {
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink);
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.term-export-select:focus,
+.term-export-date:focus {
+  outline: 3px solid var(--blue);
+  outline-offset: 1px;
+}
+.term-export-hint {
+  margin: 14px 0 0;
+  font-family: var(--accent);
+  font-size: 14px;
+  color: var(--ink-faint);
+}
+
+/* === DOWNLOAD CARD ======================================= */
+.term-export-download-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+.term-export-button {
+  flex-shrink: 0;
+}
+.term-export-download-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.term-export-file-name,
+.term-export-file-detail {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono, var(--body));
+  font-size: 14px;
+  color: var(--ink-faint);
+  overflow-x: clip;
+  word-break: break-all;
+}
+.term-export-file-detail {
+  font-family: var(--accent);
+}
+.term-export-made {
+  margin: 2px 0 0;
+  font-family: var(--display);
+  font-weight: 900;
+  font-size: 18px;
+  color: var(--green-deep);
+}
+
+/* === STATES ============================================== */
+.term-export-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+.term-export-state-text {
+  margin: 0;
+  font-family: var(--accent);
+  font-size: 18px;
+  color: var(--ink);
+}
+
+/* === SMALL SCREENS ======================================= */
+@media (max-width: 640px) {
+  .term-export-header {
+    align-items: flex-start;
+  }
+  .term-export-download-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .term-export-button {
+    justify-content: center;
+  }
+}

@@ -33,6 +33,7 @@ function normalizeSummary(row, index) {
     id: (row && (row.student_id ?? row.studentId ?? row.id)) ?? index,
     name: pickStr(row, ['full_name', 'name', 'student_name', 'studentName']) || 'Unknown student',
     className: pickStr(row, ['class', 'class_name', 'className', 'class_section']),
+    year: pickNum(row, ['year_num', 'yearNum', 'year']),
     attentivePct: pickNum(row, ['attentive_pct', 'attentivePercent', 'attentive_percent', 'percent_attentive']),
     disengagedPct: pickNum(row, ['disengaged_pct', 'disengagedPercent', 'disengaged_percent', 'percent_disengaged']),
     offCameraPct: pickNum(row, ['no_face_pct', 'noFacePct', 'off_camera_pct', 'offCameraPct']),

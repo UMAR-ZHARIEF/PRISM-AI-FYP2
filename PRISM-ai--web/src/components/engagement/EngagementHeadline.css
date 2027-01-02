@@ -1,0 +1,118 @@
+/* EngagementHeadline: the headline card of the attention charts redesign
+   (plan section 7.1). Every rule is scoped under .eng-headline- so nothing
+   leaks into the page or other cards. */
+
+.eng-headline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+/* Loading and error and empty states */
+.eng-headline-state {
+  min-height: 96px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+.eng-headline-state p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 15px;
+}
+
+/* Big number with its base */
+.eng-headline-top {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.eng-headline-number {
+  font-size: 46px;
+  line-height: 1;
+  font-weight: 700;
+}
+/* The band colours from toneForPct ('green' | 'yellow' | 'red'), scoped so
+   the page's own tone classes are untouched. Yellow reads as ink, the way
+   the page's tone-y does on paper. */
+.eng-headline-number.tone-green { color: var(--green); }
+.eng-headline-number.tone-yellow { color: var(--ink); }
+.eng-headline-number.tone-red { color: var(--red); }
+.eng-headline-caption {
+  font-size: 15px;
+  color: var(--ink-soft);
+}
+.eng-headline-note {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+/* The three-part bar: attentive, disengaged, no face. The part colours are
+   the shared STATE_COLORS / NO_FACE_COLOR hexes from engagementChartRules.js,
+   set inline so every chart shows the same three colours. */
+.eng-headline-bar {
+  display: flex;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--paper-deep);
+  border: 1.5px solid var(--ink);
+  overflow: clip;
+}
+.eng-headline-bar-part { height: 100%; }
+.eng-headline-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+/* Legend with the numbers, and the at-risk count beside it */
+.eng-headline-bottom {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.eng-headline-legend {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.eng-headline-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.eng-headline-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid var(--ink);
+  display: inline-block;
+}
+
+.eng-headline-risk {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.eng-headline-risk strong {
+  font-size: 15px;
+  color: var(--ink);
+}
+
+/* The base line under the legend (plan 7.1): "Based on R readings from N
+   students." While the emotions route has no answer it shows only the
+   students count. */
+.eng-headline-base {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+}

@@ -1,0 +1,111 @@
+/* EngagementFeelingsChart: the feeling donut (plan 7.2 as rewritten by the
+   refresh report): one slice per feeling, up to twelve, plus the grey no-face
+   slice, with a legend that lists every slice. The card wrapper clips
+   sideways growth so the chart can never push the page wide. */
+
+.engagement-feelings-chart {
+  overflow-x: clip;
+  min-width: 0;
+}
+
+.engagement-feelings-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 22px;
+}
+
+.engagement-feelings-donut {
+  flex: 1 1 220px;
+  min-width: 210px;
+  max-width: 300px;
+}
+
+.engagement-feelings-legend {
+  flex: 1 1 220px;
+  min-width: 210px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+}
+
+.engagement-feelings-legend-item,
+.engagement-feelings-legend-head {
+  display: grid;
+  grid-template-columns: 14px 1fr auto auto;
+  column-gap: 10px;
+  align-items: center;
+}
+
+.engagement-feelings-legend-head {
+  color: var(--ink-faint);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.engagement-feelings-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid rgba(31, 26, 18, 0.55);
+  display: inline-block;
+}
+
+.engagement-feelings-name {
+  color: var(--ink);
+}
+
+.engagement-feelings-share {
+  min-width: 42px;
+  text-align: right;
+}
+
+.engagement-feelings-empty {
+  padding: 18px 8px;
+  color: var(--ink-faint);
+  font-size: 0.95rem;
+}
+
+.engagement-feelings-error {
+  padding: 18px 8px;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  color: var(--ink-soft);
+}
+
+.engagement-feelings-error p {
+  margin: 0;
+}
+
+.engagement-feelings-tip {
+  background: var(--paper-light);
+  border: 1px solid rgba(31, 26, 18, 0.35);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  color: var(--ink);
+  box-shadow: 2px 3px 0 rgba(31, 26, 18, 0.12);
+}
+
+.engagement-feelings-tip p {
+  margin: 0;
+}
+
+.engagement-feelings-tip-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.engagement-feelings-tip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}

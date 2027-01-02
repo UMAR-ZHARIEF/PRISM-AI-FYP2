@@ -1,0 +1,114 @@
+/* Package TA (feature A): the teacher's "This week" card. Construction
+   Paper Collage, scoped to .teacherweek-...; the card shell, tape, header
+   and badges come from the page styles (Dashboard.css / index.css). */
+
+.teacherweek-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.teacherweek {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-x: clip;
+}
+
+.teacherweek-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--paper);
+  clip-path: var(--cut-3);
+  text-decoration: none;
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+.teacherweek-row:nth-child(odd)  { transform: rotate(-0.4deg); }
+.teacherweek-row:nth-child(even) { transform: rotate(0.3deg); }
+.teacherweek-row:hover {
+  transform: translateY(-2px) rotate(0deg);
+  background: var(--paper-deep);
+}
+
+.teacherweek-class {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--display);
+  font-weight: 900;
+  font-size: 17px;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.teacherweek-counts {
+  flex-shrink: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.teacherweek-count.teacherweek-present { color: var(--green); }
+.teacherweek-count.teacherweek-late    { color: var(--orange); }
+.teacherweek-count.teacherweek-absent  { color: var(--red); }
+
+.teacherweek-nomarks {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+}
+
+.teacherweek-caption {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.teacherweek-empty {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.teacherweek-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 6px 0;
+}
+.teacherweek-skeleton-line {
+  height: 16px;
+  width: 70%;
+  background: var(--paper-deep);
+  clip-path: var(--cut-pill);
+}
+.teacherweek-skeleton-line.short { width: 45%; }
+
+/* Narrow screens: the counts leave too little room for the class name on
+   one row as an ellipsis, so the name takes its own full line and the
+   counts (or the no-marks label) wrap below it. Desktop is unchanged. */
+@media (max-width: 520px) {
+  .teacherweek-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    row-gap: 4px;
+  }
+
+  .teacherweek-class {
+    flex: 1 1 100%;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .teacherweek-nomarks {
+    flex: 1 1 100%;
+  }
+}

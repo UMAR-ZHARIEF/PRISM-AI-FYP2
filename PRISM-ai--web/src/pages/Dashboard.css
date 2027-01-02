@@ -442,6 +442,7 @@
   padding: 10px 0;
   position: relative;
   align-items: flex-start;
+  min-width: 0;
 }
 .timeline-item:not(:last-child)::before {
   content: '';
@@ -466,18 +467,27 @@
 .dot-warning { background: var(--orange); }
 .dot-info    { background: var(--blue); }
 
+/* Let the text column shrink and long titles wrap instead of pushing the
+   timeline row wider than the card at narrow widths. */
+.timeline-content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .timeline-content p {
   font-family: var(--body);
   font-size: 17px;
   margin: 0;
   line-height: 1.4;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 .timeline-content strong { font-weight: 400; color: var(--red); font-family: var(--accent); font-weight: 700; font-size: 19px; }
 .timeline-content small {
   font-size: 11px;
   letter-spacing: 0.12em;
   color: var(--ink-faint);
+  overflow-wrap: anywhere;
 }
 
 /* ---------- Notifications ---------- */
@@ -521,6 +531,8 @@
 .notif-success > svg, .notif-success small { color: var(--paper-light); }
 
 /* ---------- Engagement watchlist (GET /api/engagement/risk, today) ---------- */
+/* Package TA: each row is two lines now, the pupil line and the plain
+   reason line (measurements only), so the row stacks vertically. */
 .watchlist {
   display: flex;
   flex-direction: column;
@@ -528,13 +540,29 @@
 }
 .watchlist-row {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
   padding: 10px 14px;
   background: var(--paper);
   clip-path: var(--cut-3);
   text-decoration: none;
   transition: transform 0.2s ease, background 0.2s ease;
+}
+.watchlist-main {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+.watchlist-reason {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--ink-soft);
 }
 .watchlist-row:nth-child(odd)  { transform: rotate(-0.5deg); }
 .watchlist-row:nth-child(even) { transform: rotate(0.4deg); }
@@ -636,6 +664,20 @@
 .engagement-card,
 .watchlist-card {
   transform: none;
+}
+
+/* ---------- Class Engagement box: small 14-day line (engagement
+   redesign, plan 7.7). The tiny trend line replaced the old big
+   percentage; the badge and the "View details" link stay under it. ---------- */
+.dash-eng-trend-chart {
+  overflow-x: clip;
+}
+.dash-eng-trend-caption {
+  font-family: var(--accent);
+  font-size: 14px;
+  color: var(--ink-faint);
+  margin: 6px 0 0;
+  line-height: 1.4;
 }
 .admin-system-card {
   display: flex;
@@ -774,13 +816,29 @@
 }
 .watchlist-row {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
   padding: 10px 14px;
   background: var(--paper);
   clip-path: var(--cut-3);
   text-decoration: none;
   transition: transform 0.2s ease, background 0.2s ease;
+}
+.watchlist-main {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+.watchlist-reason {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink-soft);
 }
 .watchlist-row:nth-child(odd)  { transform: rotate(-0.5deg); }
 .watchlist-row:nth-child(even) { transform: rotate(0.4deg); }

@@ -13,6 +13,7 @@ import useStudents from '../hooks/useStudents';
 import useAttendance from '../hooks/useAttendance';
 import useMarkAttendance from '../hooks/useMarkAttendance';
 import useClassAttendanceHistory from '../hooks/useClassAttendanceHistory';
+import useSchoolHolidays from '../hooks/useSchoolHolidays';
 import './Attendance.css';
 
 // Package E: the camera's notes prefix is the only camera signal. The
@@ -144,6 +145,19 @@ export default function Attendance() {
     : pickedDateISO;
   const dateString = dateInWords(dateISO);
 
+  // TK: the school's holiday calendar (school_holidays, migration 0022),
+  // read once here and indexed by date for the three places that need it:
+  // the line under the picker's Date box, the class page's holiday warning
+  // above the roster, and the History by day rows.
+  const { data: schoolHolidays, loading: holidaysLoading, error: holidaysError } = useSchoolHolidays();
+  const holidaysByDate = useMemo(
+    function indexHolidaysByDate() {
+      return new Map((schoolHolidays || []).map(function toPair(h) { return [h.date, h.name]; }));
+    },
+    [schoolHolidays]
+  );
+  const holidaysReady = !holidaysLoading && !holidaysError;
+
   // Future dates are not allowed: the input's max hides them and this guard
   // falls back to today if one slips through anyway.
   const handleDateChange = (event) => {
@@ -224,6 +238,8 @@ export default function Attendance() {
         dateString={dateString}
         dateISO={dateISO}
         onDateChange={handleDateChange}
+        holidaysByDate={holidaysByDate}
+        holidaysReady={holidaysReady}
       />
     );
   }
@@ -236,6 +252,7 @@ export default function Attendance() {
       dateString={dateString}
       dateISO={dateISO}
       toast={toast}
+      holidaysByDate={holidaysByDate}
     />
   );
 }
@@ -244,7 +261,7 @@ export default function Attendance() {
 /* ============================================================
    PICKER VIEW — list all class sections for the current year
    ============================================================ */
-function PickerView({ selectedYear, dateString, dateISO, onDateChange }) {
+function PickerView({ selectedYear, dateString, dateISO, onDateChange, holidaysByDate, holidaysReady }) {
   const { profile } = useAuth();
   const isTeacher = profile?.role === 'teacher';
   const todayISO = todayISODate();
@@ -350,6 +367,20 @@ function PickerView({ selectedYear, dateString, dateISO, onDateChange }) {
               value={dateISO}
               onChange={onDateChange}
             />
+            {/* TK: one always-true line under the Date box. The native date
+                input cannot mark days inside its calendar, so the page says
+                it here instead: a quiet "School day", or the holiday's name
+                with its date. Hidden only while the holiday list is unknown
+                (loading or failed), so the line is never false. */}
+            {holidaysReady && (
+              holidaysByDate.get(dateISO)
+                ? (
+                  <p className="attendance-date-day attendance-date-day-holiday">
+                    Holiday: {holidaysByDate.get(dateISO)} ({historyDayLabel(dateISO)})
+                  </p>
+                )
+                : <p className="attendance-date-day">School day</p>
+            )}
             {dateISO !== todayISO && (
               <p className="attendance-date-hint">
                 You are correcting {dateString}. Changes are saved for that day.
@@ -471,6 +502,7 @@ function PickerView({ selectedYear, dateString, dateISO, onDateChange }) {
           classes={historyClasses}
           noHomeroom={!hasHomeroom}
           selectedYear={selectedYear}
+          holidaysByDate={holidaysByDate}
         />
       )}
     </div>
@@ -480,7 +512,7 @@ function PickerView({ selectedYear, dateString, dateISO, onDateChange }) {
 /* ============================================================
    HISTORY BY DAY (package H46): the teacher's day-by-day list
    ============================================================ */
-function HistoryByDay({ classes, noHomeroom, selectedYear }) {
+function HistoryByDay({ classes, noHomeroom, selectedYear, holidaysByDate }) {
   const todayISO = todayISODate();
 
   // The picked class: defaults to the first one and falls back to it when a
@@ -652,7 +684,16 @@ function HistoryByDay({ classes, noHomeroom, selectedYear }) {
             <tbody>
               {data.map(day => (
                 <tr key={day.date}>
-                  <td>{historyDayLabel(day.date)}</td>
+                  <td>
+                    {historyDayLabel(day.date)}
+                    {/* TK: a holiday that carries marks still lists here;
+                        its name rides under the date in small print. */}
+                    {holidaysByDate.get(day.date) && (
+                      <span className="attendance-hist-holiday">
+                        {holidaysByDate.get(day.date)}
+                      </span>
+                    )}
+                  </td>
                   <td className="tnum">{day.marked} of {pickedClass.total} pupils</td>
                   <td className="tnum">{day.present}</td>
                   <td className="tnum">
@@ -682,7 +723,7 @@ function HistoryByDay({ classes, noHomeroom, selectedYear }) {
 /* ============================================================
    MARKING VIEW — mark attendance for one class section
    ============================================================ */
-function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
+function MarkingView({ year, yearNum, className, dateString, dateISO, toast, holidaysByDate }) {
   const { profile, user } = useAuth();
   const isTeacher = profile?.role === 'teacher';
 
@@ -753,6 +794,10 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
   );
 
   const chosenDateIsPast = dateISO !== todayISODate();
+  // TK: the picked date's holiday name, or null on a school day. It drives
+  // the warning above the roster; marking a holiday is allowed, never
+  // blocked, and marks made on a holiday are kept.
+  const holidayName = holidaysByDate.get(dateISO) || null;
   // FX1b: the bulk button shows for any date the page can hold (today or a
   // past day from the picker); a future date never shows it. The page's own
   // guards already keep dateISO at today or earlier, this mirrors that rule
@@ -1260,6 +1305,16 @@ function MarkingView({ year, yearNum, className, dateString, dateISO, toast }) {
           <span className="tape tl" />
           <p className="not-found-message">No students are enrolled in this class yet.</p>
         </div>
+      )}
+
+      {/* TK: the holiday warning sits above the roster, shown once the
+          marking controls for the date are showing. It warns only: the
+          teacher may still mark a holiday, so there is no confirm dialog
+          and no refusal here. */}
+      {!initialLoading && totalStudents > 0 && holidayName && (
+        <p className="attendance-holiday-warning">
+          This date is a holiday ({holidayName}). Marks made here are kept.
+        </p>
       )}
 
       {!initialLoading && totalStudents > 0 && (

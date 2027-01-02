@@ -50,15 +50,19 @@ function concatBytes(a, b) {
 // Props: src (the stream address), alt (the canvas's aria-label),
 // className (the page's frame classes), onLive (called when a picture was
 // drawn, every frame), onError (the stream failed: the page's retry
-// behaviour takes over).
-export default function LiveStream({ src, alt, className, onLive, onError }) {
+// behaviour takes over), onSize (called with the canvas's width and height
+// whenever those attributes change, so on the first drawn frame always: the
+// picture's real size, which the page uses to shape the frame around it).
+export default function LiveStream({ src, alt, className, onLive, onError, onSize }) {
   const canvasRef = useRef(null);
   // The callbacks live in refs so the stream effect depends only on src and
   // never reads a stale callback (the ClassroomEnrollment latestRef pattern).
   const liveRef = useRef(onLive);
   const errorRef = useRef(onError);
+  const sizeRef = useRef(onSize);
   liveRef.current = onLive;
   errorRef.current = onError;
+  sizeRef.current = onSize;
 
   useEffect(() => {
     if (!src) return undefined;
@@ -68,6 +72,10 @@ export default function LiveStream({ src, alt, className, onLive, onError }) {
     let drawing = false; // a frame decode/draw chain is in flight
     let latestFrame = null; // the newest not-yet-drawn JPEG part
     let buffer = new Uint8Array(0);
+    // The canvas size last reported through onSize (0 = nothing reported
+    // yet, so the first drawn frame always reports).
+    let reportedW = 0;
+    let reportedH = 0;
 
     const fail = () => {
       if (closed) return;
@@ -96,6 +104,17 @@ export default function LiveStream({ src, alt, className, onLive, onError }) {
               canvas.height = bitmap.height;
             }
             canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
+            // The canvas's width/height attributes mirror the picture's real
+            // size after the sync above: report them when they change (first
+            // frame always, later only a real camera shape change) so the
+            // page can shape the frame around the picture instead of the
+            // 16/9 placeholder. Optional prop: ClassroomEnrollment mounts
+            // this component without it.
+            if (canvas.width !== reportedW || canvas.height !== reportedH) {
+              reportedW = canvas.width;
+              reportedH = canvas.height;
+              sizeRef.current?.(reportedW, reportedH);
+            }
             // Timer marker: data-live is present exactly while this canvas
             // holds a drawn picture (the Camera page's walk reads it).
             canvas.setAttribute('data-live', 'true');

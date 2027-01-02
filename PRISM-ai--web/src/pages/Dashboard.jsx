@@ -10,11 +10,13 @@ import { classColors } from '../data/mockData';
 import { useToast } from '../components/Toast';
 import { useYear } from '../layouts/dashboardContexts';
 import DashboardAttendance from './DashboardAttendance';
+import TeacherWeekCard from '../components/teacher/TeacherWeekCard';
 import { SkeletonCard, SkeletonTable, SkeletonChart } from '../components/Skeleton';
 import useStudents from '../hooks/useStudents';
 import useClassSections from '../hooks/useClassSections';
 import useAttendance from '../hooks/useAttendance';
-import useEngagement, { computeEngagementStats } from '../hooks/useEngagement';
+import useTeacherWeek from '../hooks/useTeacherWeek';
+import useEngagementTrend from '../hooks/useEngagementTrend';
 import useEnrolledFaces from '../hooks/useEnrolledFaces';
 import Papa from 'papaparse';
 import './Engagement.css';
@@ -39,6 +41,23 @@ function isoDate(d) {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+// Axis tick label for the small engagement trend line: "Tue 29".
+function trendTickDate(iso) {
+  const d = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(d.getTime())
+    ? String(iso)
+    : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' });
+}
+
+// Tooltip label for the small engagement trend line, the house date style:
+// "Tue, 29 December 2026".
+function trendLongDate(iso) {
+  const d = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(d.getTime())
+    ? String(iso)
+    : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
 }
 
 // Bucket an arrival time string (HH:MM[:SS]) into a coarse half-hour label.
@@ -77,6 +96,11 @@ function pickFirstNum(row, keys) {
 // snake/camel tolerant like useEngagement. Rows without a student id are
 // dropped: the card links to the profile by id, so an id-less row can only
 // render a dead link.
+// Package TA: the row also carries the risk window's own figures, the raw
+// material of the watchlist reason line. rolling/recent are the concern
+// share (disengaged + no face) over the 14-day window and its last 3 days,
+// so the attentive share is their complement; days_of_data is the count of
+// summary days inside that window.
 function normalizeWatchRow(row) {
   if (!row || typeof row !== 'object') return null;
   const id = row.student_id ?? row.studentId ?? row.id;
@@ -87,7 +111,72 @@ function normalizeWatchRow(row) {
     className: pickFirstStr(row, ['class', 'class_name', 'className', 'class_section']),
     score: pickFirstNum(row, ['risk_score', 'riskScore', 'score']),
     band: String(pickFirstStr(row, ['risk_band', 'riskBand', 'band']) || '').toLowerCase(),
+    rollingConcernPct: pickFirstNum(row, ['rolling_disengaged', 'rollingDisengaged']),
+    recentConcernPct: pickFirstNum(row, ['recent_disengaged', 'recentDisengaged']),
+    daysOfData: pickFirstNum(row, ['days_of_data', 'daysOfData']),
   };
+}
+
+// ---- Package TA: watchlist reason line (measurements only) ----------------
+// Denominator of the attendance phrase: the last 5 school days that carry
+// any attendance mark. The three figures below mirror the risk model the
+// route serves (server.js RISK_MIN_DAYS = 3, RISK_WINDOW_DAYS = 14), and 10
+// percentage points is the shift that separates "fell"/"rose" from steady.
+const WATCH_MARKED_DAYS = 5;
+const WATCH_READING_MIN_DAYS = 3;
+const WATCH_ATTENTION_STEP = 10;
+
+// Attendance phrase from the pupil's own rows inside the last 5 marked
+// days. Only counts, never a judgement word. A pupil whose marks do not
+// cover the marked days gets no phrase: nothing measurable to claim.
+function buildAttendancePhrase(watchId, recordsByStudent, markedDays) {
+  if (!markedDays.length) return null;
+  const mine = (recordsByStudent.get(watchId) || [])
+    .filter(r => markedDays.includes(r.date));
+  const absentCount = mine.filter(r => r.status === 'absent').length;
+  const lateCount = mine.filter(r => r.status === 'late').length;
+  const dayWord = `of ${markedDays.length} day${markedDays.length === 1 ? '' : 's'}`;
+  const bits = [];
+  if (absentCount > 0) bits.push(`absent ${absentCount} ${dayWord}`);
+  if (lateCount > 0) bits.push(`late ${lateCount} ${dayWord}`);
+  if (bits.length) return bits.join(' and ');
+  if (mine.length === markedDays.length) {
+    return `present all ${markedDays.length} day${markedDays.length === 1 ? '' : 's'}`;
+  }
+  return null;
+}
+
+// Attention phrase from the risk row the watchlist already holds: the
+// attentive share is 100 minus the concern share, compared between the
+// 14-day window and its last 3 days with readings. daysOfData gates the
+// whole phrase: the route reads a null column as 0, so a short history
+// would otherwise read as a perfect 100 percent attentive.
+function buildAttentionPhrase(watch) {
+  const days = watch.daysOfData;
+  if (days == null || days < WATCH_READING_MIN_DAYS) return null;
+  if (watch.rollingConcernPct == null || watch.recentConcernPct == null) return null;
+  const base = 100 - watch.rollingConcernPct;
+  const recent = 100 - watch.recentConcernPct;
+  const shift = recent - base;
+  if (shift <= -WATCH_ATTENTION_STEP) {
+    return `attention fell from ${base} to ${recent} percent (last 3 days with data)`;
+  }
+  if (shift >= WATCH_ATTENTION_STEP) {
+    return `attention rose from ${base} to ${recent} percent (last 3 days with data)`;
+  }
+  return `attention steady (last 3 days with data at ${recent} percent)`;
+}
+
+// One plain reason line under a watchlist row: attendance counts first,
+// then the attentive-share comparison. With neither phrase measurable the
+// line says there is too little data yet. Measurements only throughout.
+function buildWatchReason(watch, recordsByStudent, markedDays) {
+  const parts = [];
+  const attendance = buildAttendancePhrase(watch.id, recordsByStudent, markedDays);
+  if (attendance) parts.push(attendance);
+  const attention = buildAttentionPhrase(watch);
+  if (attention) parts.push(attention);
+  return parts.length ? parts.join(', ') : 'too little data yet';
 }
 
 export default function Dashboard() {
@@ -179,9 +268,49 @@ export default function Dashboard() {
   const { students: dbStudents, loading: studentsLoading } = useStudents({ year: hookYear });
   const { classSections, loading: sectionsLoading } = useClassSections({ year: hookYear });
   const { records: weekRecords, loading: attendanceLoading, refresh: refreshAttendance } = useAttendance({ fromDate: weekAgo, toDate: today });
-  // Today's emotion-engine summary — powers the compact engagement card below
-  // (green >70%, yellow 40-70%, red <40% class attentive average).
-  const { summaries: engagementSummaries, loading: engagementLoading } = useEngagement(today);
+  // The home engagement box (plan 7.7): a small 14-day attentive-share line
+  // fed by the shared trend hook, in the page's chosen year. The hook waits
+  // for sign-in and carries the bearer token like the other engagement hooks;
+  // no new polling, the line refreshes when the page loads.
+  const {
+    data: engTrendData, loading: engTrendLoading, error: engTrendError,
+  } = useEngagementTrend({ date: today, days: 14, year: hookYear });
+
+  // One slot per calendar day of the 14-day window ending today (oldest
+  // first). The route returns only days that have data, so the missing days
+  // are built here: a day without data gets attentive null and the line
+  // breaks there, never a zero (plan honesty rule 1).
+  const engTrendDays = useMemo(function buildEngTrendDays() {
+    const rows = engTrendData && Array.isArray(engTrendData.days) ? engTrendData.days : [];
+    const byDate = new Map();
+    rows.forEach(function indexRow(r) {
+      if (r && r.date) byDate.set(String(r.date).slice(0, 10), r);
+    });
+    const end = new Date(`${today}T00:00:00`);
+    const out = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(end);
+      d.setDate(d.getDate() - i);
+      const iso = isoDate(d);
+      const row = byDate.get(iso) || null;
+      const students = row ? row.students : null;
+      const attentive = row ? row.attentive_pct : null;
+      const hasData = row != null && students != null && students > 0 && attentive != null;
+      out.push({
+        date: iso,
+        students: hasData ? students : null,
+        attentive: hasData ? attentive : null,
+      });
+    }
+    return out;
+  }, [engTrendData, today]);
+
+  // Days that carry a point (students with a computable share).
+  const engTrendDaysWithData = engTrendDays.filter(function hasPoint(d) { return d.attentive != null; });
+  // Caption base: the student count of the latest day with data.
+  const engTrendCaptionCount = engTrendDaysWithData.length > 0
+    ? engTrendDaysWithData[engTrendDaysWithData.length - 1].students
+    : null;
   // ── Engagement watchlist state (GET /api/engagement/risk, today) ──
   // Local fetch + state on purpose: the shared risk hook belongs to the
   // Engagement page (sibling package), and this card needs one unscoped read
@@ -190,11 +319,7 @@ export default function Dashboard() {
   const [watchlistRows, setWatchlistRows] = useState([]);
   const [watchlistLoading, setWatchlistLoading] = useState(true);
   const [watchlistError, setWatchlistError] = useState(null);
-  const engagementStats = computeEngagementStats(engagementSummaries);
-  const engagementTone = engagementStats.attentiveAvg == null ? ''
-    : engagementStats.attentiveAvg > 70 ? 'g'
-    : engagementStats.attentiveAvg >= 40 ? 'y'
-    : 'r';
+
   // Notifications for the panel at the bottom — same rows the topbar bell reads
   // (RLS already scopes them to the signed-in user). Loads independently, so it
   // never blocks the page skeleton below.
@@ -209,27 +334,6 @@ export default function Dashboard() {
     return isoDate(d);
   }, []);
   const { events: schoolEvents, loading: eventsLoading } = useSchoolEvents({ fromDate: today, toDate: eventsToDate });
-  const upcomingEvents = useMemo(() => schoolEvents.slice(0, 5), [schoolEvents]);
-
-  // Realtime: when any attendance_records row changes (AI camera insert, manual
-  // mark, edit, delete), pull a fresh copy through the hook so the dashboard
-  // updates without waiting for a poll. This is data-layer only; the AI
-  // online/offline badge above keeps its own /api/health polling.
-  useEffect(() => {
-    const channel = supabase
-      .channel('dashboard-attendance')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'attendance_records' },
-        () => {
-          if (refreshAttendance) refreshAttendance();
-        }
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [refreshAttendance]);
 
   const loading = studentsLoading || sectionsLoading || attendanceLoading;
 
@@ -246,6 +350,43 @@ export default function Dashboard() {
   const role = profile?.role;
   const isAdmin = role === 'admin';
   const isTeacher = role === 'teacher';
+
+  // Package TA (feature A): the teacher's week at a glance. The hook reads
+  // class_sections and attendance_records through Supabase from the browser
+  // (RLS applies the teacher_class_ids rule; no new server route), so the
+  // card renders for teachers only, above Attendance by Class. Admins keep
+  // today's dashboard unchanged. The card fetches independently of the
+  // page's loading gate, exactly like the notifications and events hooks.
+  const {
+    data: teacherWeekRows,
+    loading: teacherWeekLoading,
+    error: teacherWeekError,
+    refresh: refreshTeacherWeek,
+  } = useTeacherWeek({ profileId: profile?.id });
+
+  // Realtime: when any attendance_records row changes (AI camera insert, manual
+  // mark, edit, delete), pull a fresh copy through the hooks so the dashboard
+  // updates without waiting for a poll. The week card (useTeacherWeek above)
+  // refreshes with the attendance hook so its counts stay in step. This is
+  // data-layer only; the AI online/offline badge keeps its own /api/health
+  // polling. Declared after the hooks it refreshes so the deps read real
+  // bindings.
+  useEffect(() => {
+    const channel = supabase
+      .channel('dashboard-attendance')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'attendance_records' },
+        () => {
+          if (refreshAttendance) refreshAttendance();
+          if (refreshTeacherWeek) refreshTeacherWeek();
+        }
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [refreshAttendance, refreshTeacherWeek]);
 
   // Watchlist fetch: held until the auth session is known so the card never
   // renders a false "unavailable" from a pre-session 401 (same rule the
@@ -297,6 +438,31 @@ export default function Dashboard() {
       .slice(0, 5);
   }, [watchlistRows, dbStudents, isTeacher, selectedYear]);
 
+  // Package TA (feature D): the reason line's attendance source. The marked
+  // days are the last 5 distinct dates that carry any attendance mark in the
+  // week window the page already loads (most recent first); each pupil's own
+  // rows inside those days give the counts. No extra query: weekRecords is
+  // the same read the page already made, scoped by RLS like the risk rows.
+  const watchMarkedDays = useMemo(function findMarkedDays() {
+    const dates = new Set();
+    for (const r of weekRecords) {
+      if (r.date) dates.add(r.date);
+    }
+    return Array.from(dates).sort().reverse().slice(0, WATCH_MARKED_DAYS);
+  }, [weekRecords]);
+
+  const watchRecordsByStudent = useMemo(function groupWatchRecords() {
+    const map = new Map();
+    const allow = new Set(watchMarkedDays);
+    for (const r of weekRecords) {
+      if (!allow.has(r.date)) continue;
+      const key = String(r.student_id);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(r);
+    }
+    return map;
+  }, [weekRecords, watchMarkedDays]);
+
   // Students by id (string keys, matching watchlist row ids): resolves a risk
   // row to the student's class_section_id for the at-risk scope filter below.
   const studentById = useMemo(() => {
@@ -323,24 +489,49 @@ export default function Dashboard() {
   }, [watchlistRows, studentById, isTeacher, selectedYear, filterClass]);
 
   // null == "no client-side filter" (admin / non-teacher).
-  // [] (empty array) == teacher with no homeroom assignment.
+  // For a teacher the ids are EVERY class_sections row this page holds. The
+  // browser fetch of classSections already arrives narrowed by the database
+  // (RLS) to the teacher rule, the homeroom class plus every class of each
+  // year the teacher teaches a subject in, so the page must not narrow it
+  // again to homerooms only. [] (empty array) == teacher with no classes
+  // under that rule.
   const myClassSectionIds = useMemo(() => {
-    if (!isTeacher || !profile?.id) return null;
-    return classSections
-      .filter(s => s.homeroom_teacher_id === profile.id)
-      .map(s => s.id);
-  }, [classSections, isTeacher, profile?.id]);
+    if (!isTeacher) return null;
+    return classSections.map(s => s.id);
+  }, [classSections, isTeacher]);
 
-  const hasHomeroom = Array.isArray(myClassSectionIds) && myClassSectionIds.length > 0;
+  // Feature J: an announcement aimed at ONE class shows only to staff who may
+  // see that class: an administrator sees all (myClassSectionIds is null), a
+  // teacher sees the classes the page already holds from the teacher rule
+  // (myClassSectionIds above). A null class_section_id stays school-wide.
+  const visibleEvents = useMemo(() => {
+    const allow = isTeacher ? myClassSectionIds : null;
+    return schoolEvents.filter((ev) => !ev.class_section_id || !allow || allow.includes(ev.class_section_id));
+  }, [schoolEvents, isTeacher, myClassSectionIds]);
+  const upcomingEvents = useMemo(() => visibleEvents.slice(0, 5), [visibleEvents]);
+
+  // class_sections rows by id, for the "For Year 1 Bestari" small print. The
+  // list is year-filtered when a year is chosen, so a class outside it falls
+  // back to the plain words "one class".
+  const classById = useMemo(
+    () => new Map(classSections.map((s) => [s.id, s])),
+    [classSections]
+  );
+  const eventClassLabel = (classSectionId) => {
+    const s = classById.get(classSectionId);
+    return s ? `Year ${s.year_num} ${s.name}` : 'one class';
+  };
 
   const scopeToMine = isTeacher;
   const myClasses = useMemo(() => {
     if (!profile?.id) return [];
     return classSections.filter(s => s.homeroom_teacher_id === profile.id);
   }, [classSections, profile?.id]);
+  const hasHomeroomClass = myClasses.length > 0;
   const assignedClassLabel = myClasses.map(c => `Year ${c.year_num} ${c.name}`).join(', ');
 
-  // Class sections narrowed to the teacher's homerooms while "My Classes" is
+  // Class sections narrowed to the teacher's classes under the rule (see
+  // myClassSectionIds) while "My Classes" is
   // active; pass-through otherwise. Drives the class-breakdown panel AND the
   // Today's Attendance class filter, so the dropdown never offers classes
   // outside the current view scope.
@@ -476,8 +667,8 @@ export default function Dashboard() {
       if (!id) continue;
       totalsBySection.set(id, (totalsBySection.get(id) || 0) + 1);
     }
-    // Rendered sections follow the current view scope (teacher's homerooms
-    // while "My Classes" is active).
+    // Rendered sections follow the current view scope (teacher's classes
+    // under the rule while "My Classes" is active).
     return scopedSections.map(section => {
       const counts = byClass.get(section.id) || { present: 0, absent: 0, late: 0 };
       const totalForSection = totalsBySection.get(section.id) || (counts.present + counts.absent + counts.late);
@@ -660,7 +851,7 @@ export default function Dashboard() {
 
   // If the active class filter (a section id) falls outside the visible
   // options (the year changed, or scope switched to "mine" and the class
-  // isn't one of the teacher's homerooms), fall back to All Classes so the
+  // isn't one of the teacher's classes), fall back to All Classes so the
   // select never holds a phantom value.
   useEffect(() => {
     if (filterClass !== 'all' && !classFilterSections.some(s => s.id === filterClass)) {
@@ -1053,7 +1244,7 @@ export default function Dashboard() {
           <p className="page-subtitle">
             {isAdmin ? 'A little clarity for the whole school day.' : 'Your students. Their attendance. A good start to the day.'}
           </p>
-          {isTeacher && hasHomeroom && (
+          {isTeacher && hasHomeroomClass && (
             <div className="scope-toggle" role="region" aria-label="Assigned Class">
               <span className="tape tl" />
               <span className="scope-pill is-active" style={{ cursor: 'default' }}>
@@ -1061,7 +1252,7 @@ export default function Dashboard() {
               </span>
             </div>
           )}
-          {isTeacher && !hasHomeroom && (
+          {isTeacher && !hasHomeroomClass && (
             <p className="scope-note">You are not assigned to any class in the database. Please contact an administrator.</p>
           )}
         </div>
@@ -1123,7 +1314,7 @@ export default function Dashboard() {
 
       {/* CAMERA / INFRASTRUCTURE + CLASS BREAKDOWN */}
       {isTeacher && attendancePanel}
-      <div className="dashboard-grid section-gap">
+        <div className="dashboard-grid section-gap">
         {isAdmin ? (
           <div className="card tilt-l admin-system-card">
             <span className="tape tr" />
@@ -1218,6 +1409,18 @@ export default function Dashboard() {
           </div>
         )}
 
+        {/* PACKAGE TA (feature A): the teacher's week at a glance, Monday to
+            today, one row per class the teacher rule allows, homeroom first.
+            Sits above Attendance by Class; an administrator keeps today's
+            dashboard unchanged. */}
+        {isTeacher && (
+          <TeacherWeekCard
+            rows={teacherWeekRows}
+            loading={teacherWeekLoading}
+            error={teacherWeekError}
+          />
+        )}
+
         <div className="card class-breakdown-card">
           <span className="tape tl" />
           <div className="card-header">
@@ -1278,40 +1481,104 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* ENGAGEMENT OVERVIEW — today's emotion-engine summary */}
+        {/* ENGAGEMENT OVERVIEW: the doorway to the Engagement page. The old
+            big percentage and its bar are replaced by a small 14-day
+            attentive-share line (plan 7.7); the at-risk badge and the
+            "View details" link stay below it in every state. */}
         <div className="card engagement-card">
           <span className="tape tr" />
           <div className="card-header">
             <h2>Class Engagement</h2>
             <Activity size={18} aria-hidden="true" />
           </div>
-          {engagementLoading ? (
+          {engTrendLoading ? (
             <p className="eng-overview-empty">Loading engagement…</p>
-          ) : engagementStats.attentiveAvg == null ? (
-            <p className="eng-overview-empty">No engagement data yet today.</p>
+          ) : engTrendError ? (
+            <p className="eng-overview-empty">Engagement trend unavailable.</p>
           ) : (
-            <div className="eng-overview">
-              <span className={`eng-overview-number mono tone-${engagementTone}`}>{engagementStats.attentiveAvg}%</span>
-              <span className="eng-overview-label">% Attentive</span>
-              <div className="eng-bar">
-                <div className={`eng-bar-fill tone-${engagementTone}`} style={{ width: `${engagementStats.attentiveAvg}%` }} />
-              </div>
-              <div className="eng-overview-foot">
-                {/* At-risk badge: the High-band count for the current view
-                    scope (year + class filter), from /api/engagement/risk,
-                    the same source the Engagement page reads. Dash while the
-                    risk rows or the scope students are still loading, or when
-                    the risk fetch failed: an unknown state must never read as
-                    a count. */}
-                {watchlistLoading || watchlistError || studentsLoading ? (
-                  <span className="mono">—</span>
-                ) : atRiskHighCount > 0 ? (
-                  <span className="badge badge-absent">{atRiskHighCount} at risk</span>
-                ) : null}
-                <Link to="/dashboard/engagement" className="eng-overview-link">View details</Link>
-              </div>
+            <div className="dash-eng-trend">
+              {engTrendDaysWithData.length >= 2 ? (
+                <div className="dash-eng-trend-chart">
+                  <ResponsiveContainer width="100%" height={120}>
+                    <LineChart data={engTrendDays} margin={{ top: 10, right: 8, bottom: 0, left: 8 }}>
+                      <CartesianGrid
+                        vertical={false}
+                        stroke="var(--ink)"
+                        strokeOpacity={0.15}
+                        strokeDasharray="4 4"
+                      />
+                      <XAxis
+                        dataKey="date"
+                        ticks={[engTrendDays[0].date, engTrendDays[6].date, engTrendDays[13].date]}
+                        interval={0}
+                        tick={{ fontSize: 11, fill: 'var(--ink-faint)' }}
+                        axisLine={{ stroke: 'var(--ink)', strokeOpacity: 0.3 }}
+                        tickLine={false}
+                        tickFormatter={trendTickDate}
+                      />
+                      {/* Fixed 0 to 100 keeps small changes honest; the axis
+                          itself stays hidden to keep the box small. */}
+                      <YAxis hide domain={[0, 100]} />
+                      <Tooltip
+                        cursor={{ stroke: 'var(--ink)', strokeOpacity: 0.25, strokeDasharray: '4 4' }}
+                        contentStyle={{
+                          background: 'var(--paper)',
+                          border: '2px solid var(--ink)',
+                          borderRadius: 8,
+                          fontFamily: 'var(--body)',
+                          fontSize: 13,
+                        }}
+                        formatter={function engTrendTip(value, name, item) {
+                          const row = (item && item.payload) || {};
+                          const n = row.students;
+                          const base = n == null ? '' : ` of ${n} ${n === 1 ? 'student' : 'students'}`;
+                          return [`${value}%${base}`, 'Attentive'];
+                        }}
+                        labelFormatter={function engTrendTipDate(date) { return trendLongDate(date); }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="attentive"
+                        stroke="var(--blue)"
+                        strokeWidth={2.5}
+                        connectNulls={false}
+                        dot={{ fill: 'var(--yellow)', stroke: 'var(--ink)', strokeWidth: 1.5, r: 3 }}
+                        activeDot={{ r: 5, fill: 'var(--blue)', stroke: 'var(--ink)', strokeWidth: 2 }}
+                        isAnimationActive={false}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <p className="eng-overview-empty">
+                  {engTrendDaysWithData.length === 0
+                    ? 'No engagement data in the last 14 days.'
+                    : 'Not enough days recorded yet.'}
+                </p>
+              )}
+              {engTrendCaptionCount != null && (
+                <p className="dash-eng-trend-caption">
+                  Attentive share, last 14 days
+                  <br />
+                  of {engTrendCaptionCount} {engTrendCaptionCount === 1 ? 'student' : 'students'} with data
+                </p>
+              )}
             </div>
           )}
+          <div className="eng-overview-foot">
+            {/* At-risk badge: the High-band count for the current view
+                scope (year + class filter), from /api/engagement/risk,
+                the same source the Engagement page reads. Dash while the
+                risk rows or the scope students are still loading, or when
+                the risk fetch failed: an unknown state must never read as
+                a count. */}
+            {watchlistLoading || watchlistError || studentsLoading ? (
+              <span className="mono">—</span>
+            ) : atRiskHighCount > 0 ? (
+              <span className="badge badge-absent">{atRiskHighCount} at risk</span>
+            ) : null}
+            <Link to="/dashboard/engagement" className="eng-overview-link">View details</Link>
+          </div>
         </div>
         {/* ENGAGEMENT WATCHLIST: today's risk model output, worst first.
             Rows link straight to the student profile. */}
@@ -1335,12 +1602,19 @@ export default function Dashboard() {
             <div className="watchlist">
               {watchlist.map((w) => (
                 <Link key={w.id} to={`/dashboard/students/${w.id}`} className="watchlist-row">
-                  <span className="watchlist-name">{w.name}</span>
-                  {w.className && <span className="watchlist-class mono">{w.className}</span>}
-                  {w.score != null && <span className="watchlist-score mono">{w.score}</span>}
-                  <span className={`badge ${w.band === 'high' ? 'badge-absent' : 'badge-yellow'}`}>
-                    {w.band === 'high' ? 'High' : 'Watch'}
+                  <span className="watchlist-main">
+                    <span className="watchlist-name">{w.name}</span>
+                    {w.className && <span className="watchlist-class mono">{w.className}</span>}
+                    {w.score != null && <span className="watchlist-score mono">{w.score}</span>}
+                    <span className={`badge ${w.band === 'high' ? 'badge-absent' : 'badge-yellow'}`}>
+                      {w.band === 'high' ? 'High' : 'Watch'}
+                    </span>
                   </span>
+                  {/* Package TA: one plain reason line under the pupil.
+                      Measurements only: attendance over the last 5 marked
+                      days plus the attentive-share comparison; no judgement
+                      words anywhere in it. */}
+                  <span className="watchlist-reason">{buildWatchReason(w, watchRecordsByStudent, watchMarkedDays)}</span>
                 </Link>
               ))}
             </div>
@@ -1461,6 +1735,11 @@ export default function Dashboard() {
                   <div className="timeline-dot dot-info" />
                   <div className="timeline-content">
                     <p>{ev.title}</p>
+                    {ev.class_section_id && (
+                      <small className="mono" style={{ display: 'block', color: 'var(--ink-faint)' }}>
+                        For {eventClassLabel(ev.class_section_id)}
+                      </small>
+                    )}
                     <small className="mono">{when}</small>
                   </div>
                 </div>

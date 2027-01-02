@@ -40,6 +40,7 @@ function normalizeRisk(row, index) {
     id: (row && (row.student_id ?? row.studentId ?? row.id)) ?? index,
     name: pickStr(row, ['student_name', 'studentName', 'full_name', 'name']) || 'Unknown student',
     className: pickStr(row, ['class_name', 'className', 'class', 'class_section']),
+    year: pickNum(row, ['year_num', 'yearNum', 'year']),
     score: pickNum(row, ['risk_score', 'riskScore', 'score']),
     band: RISK_BANDS.indexOf(rawBand) === -1 ? 'low' : rawBand,
     rollingPct: pickNum(row, ['rolling_disengaged', 'rollingDisengaged']),

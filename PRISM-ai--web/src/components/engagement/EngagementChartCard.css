@@ -1,0 +1,49 @@
+/* EngagementChartCard: shared shell for the attention charts. Scoped to
+   .engagement-chart-card-...; the paper shell, cut corners and shadow come
+   from the global .card class. The overflow guard lives here so every chart
+   card inherits it: a wide chart is clipped, never pushed onto the page. */
+
+.engagement-chart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-x: clip;
+  min-width: 0;
+}
+
+.engagement-chart-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.engagement-chart-card-title {
+  font-family: var(--display);
+  font-weight: 900;
+  font-size: 26px;
+  line-height: 1.1;
+  color: var(--ink);
+  margin: 0;
+}
+
+.engagement-chart-card-subtitle {
+  font-family: var(--accent);
+  font-size: 15px;
+  color: var(--ink-soft);
+  margin: 0;
+}
+
+.engagement-chart-card-body {
+  min-width: 0;
+  overflow-x: clip;
+  flex: 1 1 auto;
+}
+
+.engagement-chart-card-footer {
+  font-family: var(--body);
+  font-size: 13px;
+  color: var(--ink-faint);
+  margin: 0;
+  padding-top: 10px;
+  border-top: 2px dashed rgba(31, 26, 18, 0.25);
+}

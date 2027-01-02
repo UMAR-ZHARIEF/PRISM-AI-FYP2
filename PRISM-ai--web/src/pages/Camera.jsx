@@ -55,6 +55,16 @@ export default function Camera() {
   // (GET /api/camera-ticket). Without a key (no secret configured, local
   // development) the plain stream address is used.
   const [streamSrc, setStreamSrc] = useState(null);
+  // The live picture's real shape as "<w> / <h>", reported by LiveStream from
+  // the canvas's width/height attributes on its first drawn frame (the camera
+  // may answer 1280x720, 640x480 or any other size; STREAM_MAX_WIDTH caps
+  // only the width). While the stream phase is live the page sets it on the
+  // frame as the --live-cam-ratio CSS variable, so the frame takes the
+  // picture's own shape and the contained picture shows no bars; idle,
+  // connecting and error keep the 16/9 placeholder shape. Null = no picture
+  // seen yet; a stale value is harmless because it is applied only while
+  // live, and the next session's first frame re-reports before onLive.
+  const [liveRatio, setLiveRatio] = useState(null);
 
   // --- Camera picker (the camera is chosen on this page, not in a file) -----
   // GET /api/camera: masked current value, the connected camera list, and
@@ -232,6 +242,12 @@ export default function Camera() {
     fetchProc();
   };
   const handleStreamLoad = () => dispatchStream({ type: 'loaded', sessionKey: processKey });
+  // LiveStream reports the canvas's real size when it changes (first frame
+  // always). The same string bails out of the state update, and LiveStream
+  // calls this only on a size change, so live frames cause no extra renders.
+  const handleStreamSize = useCallback((w, h) => {
+    setLiveRatio(`${w} / ${h}`);
+  }, []);
   const handleManualRetry = () => {
     dispatchStream({ type: 'manual', sessionKey: processKey });
     fetchProc();
@@ -460,7 +476,10 @@ export default function Camera() {
             )}
           </div>
 
-          <div className={`live-cam-video-frame is-${proc.running ? streamState : 'idle'}`}>
+          <div
+            className={`live-cam-video-frame is-${proc.running ? streamState : 'idle'}`}
+            style={streamState === 'live' && liveRatio ? { '--live-cam-ratio': liveRatio } : undefined}
+          >
             {/* PID alone is insufficient: the backend must first confirm the
                 MJPEG server is producing bytes. The canvas reports live only
                 once a picture was really drawn (onLive, data-live marker). */}
@@ -471,6 +490,7 @@ export default function Camera() {
                 alt="Live PRISM-AI annotated face-recognition feed"
                 className="live-cam-video"
                 onLive={handleStreamLoad}
+                onSize={handleStreamSize}
                 onError={handleStreamError}
               />
             )}

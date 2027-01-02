@@ -183,6 +183,18 @@ export default function ParentPortal() {
   }, []);
   const { events, loading: eventsLoading } = useSchoolEvents({ fromDate: eventFromDate, toDate: eventToDate });
 
+  // Feature J: an announcement aimed at ONE class shows only for a parent of
+  // a child in that class; a null class_section_id stays school-wide. An
+  // aimed one that survives the filter is always the current child's class,
+  // so its label comes from the child's own class row.
+  const visibleEvents = useMemo(() => {
+    const childClassId = student?.class_section_id || null;
+    return events.filter((a) => !a.class_section_id || a.class_section_id === childClassId);
+  }, [events, student]);
+  const childClassFullLabel = student?.class_section
+    ? `Year ${student.class_section.year_num} ${student.class_section.name}`
+    : '';
+
   // ── Calendar state (preserved from original) ──
   const [calMonth, setCalMonth] = useState(APP_TODAY.getMonth());
   const [calYear, setCalYear] = useState(APP_TODAY.getFullYear());
@@ -708,11 +720,11 @@ export default function ParentPortal() {
 
               {eventsLoading && events.length === 0 ? (
                 <p className="pp-empty-hint">Loading announcements&hellip;</p>
-              ) : events.length === 0 ? (
+              ) : visibleEvents.length === 0 ? (
                 <p className="pp-empty-hint">No upcoming announcements.</p>
               ) : (
                 <ul className="pp-announce-list">
-                  {events.map((a) => {
+                  {visibleEvents.map((a) => {
                     const eventDate = parseISODate(a.event_date);
                     return (
                       <li key={a.id} className="pp-announce-item">
@@ -722,6 +734,11 @@ export default function ParentPortal() {
                         <div className="pp-announce-body">
                           <strong>{a.title}</strong>
                           {a.description && <p>{a.description}</p>}
+                          {a.class_section_id && childClassFullLabel && (
+                            <small style={{ display: 'block', marginTop: 4, fontFamily: 'var(--accent)', color: 'var(--ink-faint)' }}>
+                              For {childClassFullLabel}
+                            </small>
+                          )}
                         </div>
                       </li>
                     );

@@ -1,0 +1,82 @@
+/* EngagementIntradayChart: the day timeline (plan 7.4), stacked 5-minute
+   steps of attentive, disengaged and no face, with blank gaps where the
+   camera saw nobody. The card wrapper clips sideways growth so the chart
+   can never push the page wide. */
+
+.engagement-intraday-chart {
+  overflow-x: clip;
+  min-width: 0;
+}
+
+.engagement-intraday-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-top: 2px;
+  font-size: 0.9rem;
+  color: var(--ink-soft);
+}
+
+.engagement-intraday-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.engagement-intraday-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(31, 26, 18, 0.55);
+  display: inline-block;
+}
+
+.engagement-intraday-empty {
+  padding: 18px 8px;
+  color: var(--ink-faint);
+  font-size: 0.95rem;
+}
+
+.engagement-intraday-error {
+  padding: 18px 8px;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  color: var(--ink-soft);
+}
+
+.engagement-intraday-error p {
+  margin: 0;
+}
+
+.engagement-intraday-tip {
+  background: var(--paper-light);
+  border: 1px solid rgba(31, 26, 18, 0.35);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  color: var(--ink);
+  box-shadow: 2px 3px 0 rgba(31, 26, 18, 0.12);
+}
+
+.engagement-intraday-tip p {
+  margin: 0;
+}
+
+.engagement-intraday-tip-time {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.engagement-intraday-tip-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.engagement-intraday-tip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}

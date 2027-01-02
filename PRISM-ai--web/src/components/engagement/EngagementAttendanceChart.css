@@ -1,0 +1,76 @@
+/* EngagementAttendanceChart: attendance set against attention (plan 7.6).
+   Two lines over the same window on top, one dot per student below, with a
+   corner label per quadrant. The wrappers clip sideways growth so the charts
+   can never push the page wide, the same guard the other chart cards use. */
+
+.engagement-attendance-chart {
+  overflow-x: clip;
+  min-width: 0;
+}
+
+.engagement-attendance-empty {
+  padding: 18px 8px;
+  color: var(--ink-faint);
+  font-size: 0.95rem;
+}
+
+.engagement-attendance-error {
+  padding: 18px 8px;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  color: var(--ink-soft);
+}
+
+.engagement-attendance-error p {
+  margin: 0;
+}
+
+.engagement-attendance-dots {
+  margin-top: 8px;
+}
+
+.engagement-attendance-dots-caption {
+  margin: 0 0 4px;
+  font-size: 0.85rem;
+  color: var(--ink-faint);
+}
+
+.engagement-attendance-scatter {
+  position: relative;
+  overflow-x: clip;
+  min-width: 0;
+}
+
+.engagement-attendance-corner {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  color: var(--ink-faint);
+  background: rgba(250, 241, 218, 0.85);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.engagement-attendance-corner.tl { top: 10px; left: 38px; }
+.engagement-attendance-corner.tr { top: 10px; right: 12px; }
+.engagement-attendance-corner.bl { bottom: 30px; left: 38px; }
+.engagement-attendance-corner.br { bottom: 30px; right: 12px; }
+
+.engagement-attendance-tip {
+  background: var(--paper-light);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: grid;
+  gap: 2px;
+  font-size: 0.85rem;
+  color: var(--ink);
+  box-shadow: var(--shadow-paper);
+}
+
+.engagement-attendance-tip strong {
+  font-size: 0.9rem;
+}

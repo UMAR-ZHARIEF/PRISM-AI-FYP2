@@ -29,6 +29,13 @@
 .schoolcalendar-add-btn { white-space: nowrap; }
 .schoolcalendar-form-error { margin-top: 12px; }
 
+/* Wide tables: the wrapper scrolls the table itself, so the page never
+   grows past the viewport (the .texc-tablewrap pattern). */
+.schoolcalendar-tablewrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 /* Holidays tables */
 .schoolcalendar-table th,
 .schoolcalendar-table td {
@@ -82,4 +89,50 @@
   font-family: var(--body);
   font-size: 17px;
   color: var(--ink-soft);
+}
+
+/* Announcements form (feature J): title first, then date, type and the For
+   select, then a full-width one-line details input. */
+.schoolcalendar-form-title { flex: 1; min-width: 240px; max-width: 420px; }
+.schoolcalendar-form-type { min-width: 130px; }
+.schoolcalendar-form-for { min-width: 210px; }
+.schoolcalendar-form-description { flex-basis: 100%; }
+.schoolcalendar-cancel-btn { white-space: nowrap; }
+.schoolcalendar-edit-btn {
+  font-size: 13px;
+  padding: 6px 12px;
+  white-space: nowrap;
+  margin-right: 8px;
+}
+
+/* Small print inside the announcement list: the aimed class and the type. */
+.schoolcalendar-for-note,
+.schoolcalendar-type-note {
+  display: inline-block;
+  margin-left: 8px;
+  font-family: var(--accent);
+  font-size: 13px;
+  color: var(--ink-faint);
+}
+.schoolcalendar-desc-note {
+  margin: 4px 0 0;
+  font-family: var(--body);
+  font-size: 15px;
+  color: var(--ink-soft);
+}
+
+/* Narrow widths: the date and announcement text may wrap, and the two row
+   action buttons sit one under the other, so the table fits the card on a
+   phone without sideways scrolling. Desktop is unchanged. */
+@media (max-width: 640px) {
+  .schoolcalendar-table td { overflow-wrap: anywhere; }
+  .schoolcalendar-row-actions { white-space: normal; }
+  .schoolcalendar-edit-btn,
+  .schoolcalendar-remove-btn {
+    display: block;
+    margin-right: 0;
+    margin-bottom: 6px;
+  }
+  .schoolcalendar-edit-btn:last-child,
+  .schoolcalendar-remove-btn:last-child { margin-bottom: 0; }
 }

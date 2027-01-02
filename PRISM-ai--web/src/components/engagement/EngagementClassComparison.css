@@ -1,0 +1,53 @@
+/* EngagementClassComparison: the class comparison card of the attention
+   charts redesign (plan section 7.5). Every rule is scoped under
+   .eng-compare- so nothing leaks into the page or other cards. */
+
+/* The chart wrapper carries the same guard every chart card has: it can
+   never push the page wide (plan section 10). */
+.eng-compare-chart {
+  overflow-x: clip;
+  min-width: 0;
+}
+
+/* Loading, error and empty states */
+.eng-compare-state {
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+.eng-compare-state p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 15px;
+}
+.eng-compare-note {
+  font-size: 14px;
+  color: var(--ink-faint);
+}
+
+/* Hover card in plain words */
+.eng-compare-tooltip {
+  background: var(--paper-light);
+  border: 1.5px solid var(--ink);
+  border-radius: 8px;
+  box-shadow: var(--shadow-paper);
+  padding: 8px 12px;
+  font-size: 13px;
+  overflow-x: clip;
+}
+.eng-compare-tooltip p {
+  margin: 2px 0;
+}
+.eng-compare-tooltip-title {
+  font-weight: 700;
+  color: var(--ink);
+}
+.eng-compare-tooltip-line {
+  color: var(--ink-soft);
+}
+.eng-compare-tooltip-note {
+  color: var(--ink);
+  font-size: 12px;
+}

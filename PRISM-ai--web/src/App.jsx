@@ -14,6 +14,9 @@ import ParentPortal from './pages/ParentPortal';
 import ParentConsent from './pages/ParentConsent';
 import ClassDetail from './pages/ClassDetail';
 import Attendance from './pages/Attendance';
+import TeacherExceptions from './pages/TeacherExceptions';
+import MyNotes from './pages/MyNotes';
+import TermExport from './pages/TermExport';
 import StudentProfile from './pages/StudentProfile';
 import ClassComparison from './pages/ClassComparison';
 import Camera from './pages/Camera';
@@ -46,6 +49,12 @@ export default function App() {
           <Route path="class/:year/:className" element={<ClassDetail />} />
           <Route path="attendance" element={<Attendance />} />
           <Route path="attendance/:year/:className" element={<Attendance />} />
+          {/* Teacher pages carry no route guard: each page sends an administrator
+              to /dashboard?denied=1 itself, and a teacher-only guard here would
+              redirect-loop an administrator. */}
+          <Route path="exceptions" element={<TeacherExceptions />} />
+          <Route path="notes" element={<MyNotes />} />
+          <Route path="term-export" element={<TermExport />} />
           <Route path="comparison" element={<ClassComparison />} />
         </Route>
         <Route path="*" element={<NotFound />} />
