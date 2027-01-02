@@ -64,6 +64,11 @@ function cameraSource() {
   return process.env.CAMERA_INDEX || '0';
 }
 
+// Middleware
+// CORS must stay above every route: Express runs middleware in registration
+// order, so a route registered above cors() would answer without the header.
+app.use(cors());
+
 // ── Camera picker routes (the camera is chosen on the Camera page) ───────
 // These two routes sit above the global express.json() below, so they parse
 // their own JSON body first (body-parser skips a request once the stream has
@@ -166,8 +171,6 @@ function describeCameraSource(source) {
   return maskCameraSource(s);
 }
 
-// Middleware
-app.use(cors());
 // Browser-enrollment frames (Phase 1) arrive as base64 JPEG data URLs, which
 // easily pass the default 100 KB JSON body cap, so this one route gets its
 // own larger limit. It must be registered above the global parser: whichever
@@ -309,7 +312,19 @@ let liveData = {
   attendanceToday: [],    // Today's attendance records
   lastUpdate: null,       // Timestamp of last AI update
   aiStatus: 'offline',    // 'online' or 'offline'
+  studentsTracked: 0,     // Students detected since the current AI run began
 };
+
+// A new AI run starts with blank AI Status numbers: the health answer reads
+// lastUpdate and studentsTracked, and until the new run's first detection
+// POSTs they would otherwise still describe the earlier run (defect
+// 2027-01-02: the card showed the old count and detection time during
+// startup). attendanceToday itself is kept, because GET /api/attendance
+// serves it as today's detected-students list.
+function resetRunHealth() {
+  liveData.studentsTracked = 0;
+  liveData.lastUpdate = null;
+}
 
 // Track which students have been marked present today (prevent duplicates)
 const presentToday = new Set();
@@ -1459,7 +1474,7 @@ app.get('/api/health', (req, res) => {
     // the health card would otherwise keep showing a stale detection time and
     // a live tracked count while the AI is offline.
     lastUpdate: liveData.aiStatus === 'online' ? liveData.lastUpdate : null,
-    studentsTracked: liveData.aiStatus === 'online' ? liveData.attendanceToday.length : 0,
+    studentsTracked: liveData.aiStatus === 'online' ? liveData.studentsTracked : 0,
     uptimeSeconds: Math.floor(process.uptime()),
     supabaseEnabled: Boolean(supabase),
   });
@@ -1584,6 +1599,8 @@ app.post('/api/attendance', requireBridgeKey, async (req, res) => {
       studentUuid: det.student_uuid || null, // set by UUID-based enrollments (#18)
       detKey: studentKey, // identity used to patch this row after DB resolution
     });
+
+    liveData.studentsTracked += 1; // the AI Status card's live count for this run
 
     console.log(`[✓] ${det.student_name} → ${status.toUpperCase()} at ${timeIn} (similarity: ${det.similarity_score})`);
 
@@ -4781,6 +4798,8 @@ async function startAiProcess(req, opts = {}) {
   aiLastError = null;
   aiCameraError = null;
   aiCameraEndForced = false; // a fresh run never inherits the previous run's forced camera end
+  // A fresh run starts with blank AI Status numbers (defect 2027-01-02).
+  resetRunHealth();
   // The standby flags belong to the previous child alone: a fresh child
   // starts as a normal child until its own "[STANDBY] " line says otherwise.
   // A spawn that came from a user start or restart (req), the enrolment
@@ -4894,6 +4913,9 @@ async function startAiProcess(req, opts = {}) {
     if (events.open) {
       aiCameraError = null;
       aiLastError = null;
+      // A standby camera open is a new run's start: its AI Status numbers
+      // start blank instead of showing the earlier run's (defect 2027-01-02).
+      resetRunHealth();
       aiCameraRetrying = false; // the camera opened: any retry cycle is over (defect D7)
       // The camera being open IS the AI being up: a session that sees no
       // face never posts a detection, so the status stayed 'offline' while
