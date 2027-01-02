@@ -43,7 +43,7 @@ export default function App() {
           <Route path="reports" element={<Reports />} />
           <Route path="engagement" element={<Engagement />} />
           <Route path="admin" element={<ProtectedRoute requireRole="admin"><AdminPanel /></ProtectedRoute>} />
-          <Route path="school-calendar" element={<ProtectedRoute requireRole="admin"><SchoolCalendar /></ProtectedRoute>} />
+          <Route path="school-calendar" element={<ProtectedRoute requireRole={['admin', 'teacher']}><SchoolCalendar /></ProtectedRoute>} />
           <Route path="school-setup" element={<ProtectedRoute requireRole="admin"><SchoolSetup /></ProtectedRoute>} />
           <Route path="camera" element={<ProtectedRoute requireRole="teacher"><Camera /></ProtectedRoute>} />
           <Route path="class/:year/:className" element={<ClassDetail />} />

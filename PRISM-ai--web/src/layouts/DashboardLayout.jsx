@@ -31,6 +31,7 @@ const sidebarSections = [
       { path: '/dashboard/exceptions', label: 'Late and absent', icon: Clock, teacherOnly: true },
       { path: '/dashboard/notes', label: 'My Notes', icon: StickyNote, teacherOnly: true },
       { path: '/dashboard/term-export', label: 'Term export', icon: Download, teacherOnly: true },
+      { path: '/dashboard/school-calendar', label: 'School Calendar', icon: CalendarDays, teacherOnly: true },
       { path: '/dashboard/comparison', label: 'Compare Classes', icon: BarChart3, adminOnly: true },
     ]
   },

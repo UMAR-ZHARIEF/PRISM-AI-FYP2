@@ -22,10 +22,16 @@ function classLabel(section) {
 }
 
 export default function SchoolCalendar() {
-  const { session } = useAuth();
+  const { session, profile } = useAuth();
   const toast = useToast();
+  // A teacher reads this page without any add, edit or remove control; an
+  // administrator keeps every control. The route guard and the sidebar both
+  // admit teachers, so this flag is the only thing that makes the page
+  // read-only for them.
+  const isTeacher = profile?.role === 'teacher';
   // The classes for the "For" select (feature J): every class, Year first.
-  // The hook reads class_sections through the signed-in session (RLS).
+  // The hook reads class_sections through the signed-in session (RLS), so for
+  // a teacher it returns only the classes the teacher owns or teaches.
   const { classSections } = useClassSections();
 
   // Holiday list state
@@ -122,6 +128,16 @@ export default function SchoolCalendar() {
     () => new Map(classSections.map((s) => [s.id, s])),
     [classSections]
   );
+
+  // What the announcements list shows. An administrator sees every row. A
+  // teacher sees the whole-school rows (no class) plus the rows aimed at a
+  // class in their own class_sections list, which RLS already limits to the
+  // classes they own or teach.
+  const visibleAnnouncements = useMemo(() => {
+    if (!isTeacher) return announcements;
+    const mine = new Set((classSections || []).map((s) => s.id));
+    return announcements.filter((a) => a.class_section_id == null || mine.has(a.class_section_id));
+  }, [announcements, isTeacher, classSections]);
 
   // Today as a LOCAL YYYY-MM-DD string, used only to split upcoming from
   // past dates. Today itself stays in the upcoming table.
@@ -312,13 +328,15 @@ export default function SchoolCalendar() {
               <td>{formatDateWords(h.holiday_date)}</td>
               <td>{h.name}</td>
               <td className="schoolcalendar-row-actions">
-                <button
-                  type="button"
-                  className="btn btn-danger schoolcalendar-remove-btn"
-                  onClick={() => armRemove(h)}
-                >
-                  <Trash2 size={14} /> Remove
-                </button>
+                {!isTeacher && (
+                  <button
+                    type="button"
+                    className="btn btn-danger schoolcalendar-remove-btn"
+                    onClick={() => armRemove(h)}
+                  >
+                    <Trash2 size={14} /> Remove
+                  </button>
+                )}
               </td>
             </tr>
           ))}
@@ -339,44 +357,46 @@ export default function SchoolCalendar() {
         </div>
       </div>
 
-      <div className="card schoolcalendar-card">
-        <div className="card-header"><h2>Add a holiday</h2></div>
-        <div className="schoolcalendar-form">
-          <div className="form-group schoolcalendar-form-date">
-            <label htmlFor="holiday-date">Date</label>
-            <input
-              id="holiday-date"
-              type="date"
-              value={formDate}
-              onChange={(e) => setFormDate(e.target.value)}
-            />
+      {!isTeacher && (
+        <div className="card schoolcalendar-card">
+          <div className="card-header"><h2>Add a holiday</h2></div>
+          <div className="schoolcalendar-form">
+            <div className="form-group schoolcalendar-form-date">
+              <label htmlFor="holiday-date">Date</label>
+              <input
+                id="holiday-date"
+                type="date"
+                value={formDate}
+                onChange={(e) => setFormDate(e.target.value)}
+              />
+            </div>
+            <div className="form-group schoolcalendar-form-name">
+              <label htmlFor="holiday-name">Name</label>
+              <input
+                id="holiday-name"
+                type="text"
+                placeholder="for example Hari Raya"
+                value={formName}
+                onChange={(e) => setFormName(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary schoolcalendar-add-btn"
+              onClick={handleAddHoliday}
+              disabled={submitting}
+            >
+              Add holiday
+            </button>
           </div>
-          <div className="form-group schoolcalendar-form-name">
-            <label htmlFor="holiday-name">Name</label>
-            <input
-              id="holiday-name"
-              type="text"
-              placeholder="for example Hari Raya"
-              value={formName}
-              onChange={(e) => setFormName(e.target.value)}
-            />
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary schoolcalendar-add-btn"
-            onClick={handleAddHoliday}
-            disabled={submitting}
-          >
-            Add holiday
-          </button>
+          {formError && <p className="field-error schoolcalendar-form-error">{formError}</p>}
         </div>
-        {formError && <p className="field-error schoolcalendar-form-error">{formError}</p>}
-      </div>
+      )}
 
       <div className="card schoolcalendar-card">
         <div className="card-header"><h2>Holidays</h2></div>
 
-        {toRemove && (
+        {!isTeacher && toRemove && (
           <div className="schoolcalendar-confirm">
             <span className="schoolcalendar-confirm-text">
               Remove {toRemove.name} on {formatDateWords(toRemove.holiday_date)}?
@@ -413,89 +433,91 @@ export default function SchoolCalendar() {
 
       {/* Announcements (school_events, feature J): a new block BELOW the
           holidays block; every existing holidays control stays as it is. */}
-      <div className="card schoolcalendar-card">
-        <div className="card-header"><h2>{editingId ? 'Edit announcement' : 'Add an announcement'}</h2></div>
-        <div className="schoolcalendar-form">
-          <div className="form-group schoolcalendar-form-title">
-            <label htmlFor="event-title">Title</label>
-            <input
-              id="event-title"
-              type="text"
-              placeholder="for example Sports Day"
-              value={annFormTitle}
-              onChange={(e) => setAnnFormTitle(e.target.value)}
-            />
-          </div>
-          <div className="form-group schoolcalendar-form-date">
-            <label htmlFor="event-date">Date</label>
-            <input
-              id="event-date"
-              type="date"
-              value={annFormDate}
-              onChange={(e) => setAnnFormDate(e.target.value)}
-            />
-          </div>
-          <div className="form-group schoolcalendar-form-type">
-            <label htmlFor="event-type">Type</label>
-            <select
-              id="event-type"
-              value={annFormType}
-              onChange={(e) => setAnnFormType(e.target.value)}
-            >
-              <option value="event">Event</option>
-              <option value="meeting">Meeting</option>
-              <option value="holiday">Holiday</option>
-            </select>
-          </div>
-          <div className="form-group schoolcalendar-form-for">
-            <label htmlFor="event-class">For</label>
-            <select
-              id="event-class"
-              value={annFormClassId}
-              onChange={(e) => setAnnFormClassId(e.target.value)}
-            >
-              <option value="">The whole school</option>
-              {classSections.map((s) => (
-                <option key={s.id} value={s.id}>{classLabel(s)}</option>
-              ))}
-            </select>
-          </div>
-          <div className="form-group schoolcalendar-form-description">
-            <label htmlFor="event-description">Details (optional)</label>
-            <input
-              id="event-description"
-              type="text"
-              placeholder="one line the parents will read"
-              value={annFormDescription}
-              onChange={(e) => setAnnFormDescription(e.target.value)}
-            />
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary schoolcalendar-add-btn"
-            onClick={handleSaveAnnouncement}
-            disabled={annSaving}
-          >
-            {editingId ? 'Save changes' : 'Add announcement'}
-          </button>
-          {editingId && (
+      {!isTeacher && (
+        <div className="card schoolcalendar-card">
+          <div className="card-header"><h2>{editingId ? 'Edit announcement' : 'Add an announcement'}</h2></div>
+          <div className="schoolcalendar-form">
+            <div className="form-group schoolcalendar-form-title">
+              <label htmlFor="event-title">Title</label>
+              <input
+                id="event-title"
+                type="text"
+                placeholder="for example Sports Day"
+                value={annFormTitle}
+                onChange={(e) => setAnnFormTitle(e.target.value)}
+              />
+            </div>
+            <div className="form-group schoolcalendar-form-date">
+              <label htmlFor="event-date">Date</label>
+              <input
+                id="event-date"
+                type="date"
+                value={annFormDate}
+                onChange={(e) => setAnnFormDate(e.target.value)}
+              />
+            </div>
+            <div className="form-group schoolcalendar-form-type">
+              <label htmlFor="event-type">Type</label>
+              <select
+                id="event-type"
+                value={annFormType}
+                onChange={(e) => setAnnFormType(e.target.value)}
+              >
+                <option value="event">Event</option>
+                <option value="meeting">Meeting</option>
+                <option value="holiday">Holiday</option>
+              </select>
+            </div>
+            <div className="form-group schoolcalendar-form-for">
+              <label htmlFor="event-class">For</label>
+              <select
+                id="event-class"
+                value={annFormClassId}
+                onChange={(e) => setAnnFormClassId(e.target.value)}
+              >
+                <option value="">The whole school</option>
+                {classSections.map((s) => (
+                  <option key={s.id} value={s.id}>{classLabel(s)}</option>
+                ))}
+              </select>
+            </div>
+            <div className="form-group schoolcalendar-form-description">
+              <label htmlFor="event-description">Details (optional)</label>
+              <input
+                id="event-description"
+                type="text"
+                placeholder="one line the parents will read"
+                value={annFormDescription}
+                onChange={(e) => setAnnFormDescription(e.target.value)}
+              />
+            </div>
             <button
               type="button"
-              className="btn schoolcalendar-cancel-btn"
-              onClick={resetAnnForm}
+              className="btn btn-primary schoolcalendar-add-btn"
+              onClick={handleSaveAnnouncement}
               disabled={annSaving}
             >
-              Cancel
+              {editingId ? 'Save changes' : 'Add announcement'}
             </button>
-          )}
+            {editingId && (
+              <button
+                type="button"
+                className="btn schoolcalendar-cancel-btn"
+                onClick={resetAnnForm}
+                disabled={annSaving}
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+          {annFormError && <p className="field-error schoolcalendar-form-error">{annFormError}</p>}
         </div>
-        {annFormError && <p className="field-error schoolcalendar-form-error">{annFormError}</p>}
-      </div>
+      )}
 
       <div className="card schoolcalendar-card">
         <div className="card-header"><h2>Announcements</h2></div>
 
-        {annToRemove && (
+        {!isTeacher && annToRemove && (
           <div className="schoolcalendar-confirm">
             <span className="schoolcalendar-confirm-text">
               Remove {annToRemove.title} on {formatDateWords(annToRemove.event_date)}?
@@ -511,7 +533,7 @@ export default function SchoolCalendar() {
           <p className="schoolcalendar-note">Loading announcements...</p>
         ) : announcementsLoadError ? (
           <p className="field-error">Could not load the announcement list.</p>
-        ) : announcements.length === 0 ? (
+        ) : visibleAnnouncements.length === 0 ? (
           <p className="schoolcalendar-note">No announcements yet.</p>
         ) : (
           <div className="schoolcalendar-tablewrap">
@@ -524,7 +546,7 @@ export default function SchoolCalendar() {
                 </tr>
               </thead>
               <tbody>
-                {announcements.map((a) => {
+                {visibleAnnouncements.map((a) => {
                   const cls = classById.get(a.class_section_id);
                   return (
                     <tr key={a.id}>
@@ -536,20 +558,24 @@ export default function SchoolCalendar() {
                         {a.description && <p className="schoolcalendar-desc-note">{a.description}</p>}
                       </td>
                       <td className="schoolcalendar-row-actions">
-                        <button
-                          type="button"
-                          className="btn schoolcalendar-edit-btn"
-                          onClick={() => startEditAnnouncement(a)}
-                        >
-                          <Pencil size={14} /> Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger schoolcalendar-remove-btn"
-                          onClick={() => armAnnRemove(a)}
-                        >
-                          <Trash2 size={14} /> Remove
-                        </button>
+                        {!isTeacher && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn schoolcalendar-edit-btn"
+                              onClick={() => startEditAnnouncement(a)}
+                            >
+                              <Pencil size={14} /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger schoolcalendar-remove-btn"
+                              onClick={() => armAnnRemove(a)}
+                            >
+                              <Trash2 size={14} /> Remove
+                            </button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );
