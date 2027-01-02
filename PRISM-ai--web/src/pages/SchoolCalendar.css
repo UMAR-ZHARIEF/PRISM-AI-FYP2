@@ -125,13 +125,31 @@
    action buttons sit one under the other, so the table fits the card on a
    phone without sideways scrolling. Desktop is unchanged. */
 @media (max-width: 640px) {
+  /* The letter-spaced ANNOUNCEMENT header is 145 px wide on one line; drop the
+     tracking and size so it fits the middle column without breaking mid-word. */
+  .schoolcalendar-table th {
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    letter-spacing: 0;
+  }
+  .schoolcalendar-table th,
+  .schoolcalendar-table td { padding: 10px 6px; }
   .schoolcalendar-table td { overflow-wrap: anywhere; }
-  .schoolcalendar-row-actions { white-space: normal; }
+  /* Date column holds the longest weekday word; actions column holds Remove. */
+  .schoolcalendar-table td:first-child { overflow-wrap: break-word; width: 74px; }
+  .schoolcalendar-row-actions { white-space: normal; width: 96px; }
   .schoolcalendar-edit-btn,
   .schoolcalendar-remove-btn {
     display: block;
     margin-right: 0;
     margin-bottom: 6px;
+  }
+  /* The workspace button rule pads every .btn 18 px sideways; trim that here
+     so the actions column leaves the announcement column usable width. */
+  .dashboard-layout .schoolcalendar-table .schoolcalendar-row-actions .schoolcalendar-edit-btn,
+  .dashboard-layout .schoolcalendar-table .schoolcalendar-row-actions .schoolcalendar-remove-btn {
+    padding: 6px 6px;
+    gap: 4px;
   }
   .schoolcalendar-edit-btn:last-child,
   .schoolcalendar-remove-btn:last-child { margin-bottom: 0; }
